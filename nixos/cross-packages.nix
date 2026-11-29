@@ -263,9 +263,11 @@ packages // {
     nativeBuildInputs = builtins.filter (dep: dep != null) old.nativeBuildInputs ++ [ build.glib.dev ];
     NIX_LDFLAGS = (old.NIX_LDFLAGS or "") + " -rpath-link ${native.stdenv.cc.cc.lib}/lib";
   });
-  tqftpserv = native.tqftpserv.override {
+  tqftpserv = (native.tqftpserv.override {
     inherit (cross) stdenv meson pkg-config;
-    inherit (build) ninja fetchFromGitHub;
+    inherit (build) ninja;
+  }).overrideAttrs {
+    inherit (cross.tqftpserv) src;
   };
   alphaplus-kernel = cross.alphaplus-kernel;
   alphaplus-uboot = cross.alphaplus-uboot;
