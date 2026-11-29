@@ -5,6 +5,7 @@
     ./boot.nix
     ./users.nix
     ./network.nix
+    ./rtc.nix
   ];
 
   time.timeZone = "Asia/Shanghai";
