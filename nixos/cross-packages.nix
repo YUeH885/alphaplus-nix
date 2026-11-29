@@ -279,9 +279,10 @@ packages // {
     inherit (native) lib qt6;
     inherit (cross) stdenv buildPackages pkg-config;
   };
-  alphaplus-bypass-charging = import ./pkgs/bypass-charging {
-    inherit (native) lib qt6;
-    inherit (cross) stdenv buildPackages pkg-config;
+  alphaplus-bypass-charging = native.alphaplus-bypass-charging.override {
+    inherit (cross) stdenv makeWrapper;
+    inherit (build) cmake ninja;
+    qtbaseHost = build.qt6.qtbase;
   };
   alphaplus-nfc = import ./pkgs/nfc {
     inherit (native) lib qt6;

@@ -34,7 +34,7 @@ PlasmoidItem {
             display: Controls.AbstractButton.IconOnly
             icon.name: bypass.error ? "dialog-warning" : root.bypassIcon
             text: root.label
-            enabled: bypass.available
+            enabled: bypass.available && !bypass.busy
             Controls.ToolTip.visible: hovered
             Controls.ToolTip.text: bypass.error || root.label
             onClicked: bypass.toggle()

@@ -195,7 +195,6 @@ in
     helpers
     alphaplus-auto-brightness
     alphaplus-flashlight
-    alphaplus-bypass-charging
     alphaplus-nfc
     plasma-nm-alphaplus
     plasmaDialer

@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.kde.powerdevil.chargethresholdhelper
+Exec=@CMAKE_INSTALL_PREFIX@/libexec/alphaplus-charge-control
+User=root
+SystemdService=alphaplus-charge-helper.service

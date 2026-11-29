@@ -25,6 +25,7 @@ in
     ./gnss.nix
     ./nfc.nix
     ./camera.nix
+    ./charging.nix
     ./usb.nix
   ];
 
@@ -38,9 +39,6 @@ in
   systemd.packages = [ pkgs.feedbackd ];
   # Preserve numeric 70-/72- rule ordering ahead of systemd 73-seat-late.rules for uaccess ACLs.
   services.udev.packages = [ pkgs.feedbackd udevRules ];
-  services.udev.extraRules = ''
-    ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="battery", ENV{CHARGE_LIMIT}="75,80", RUN+="${lib.getExe' pkgs.coreutils "chgrp"} wheel $sys$devpath/charge_behaviour", RUN+="${lib.getExe' pkgs.coreutils "chmod"} 0664 $sys$devpath/charge_behaviour"
-  '';
 
   users.groups.feedbackd = { };
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <KAuth/Action>
+#include <KAuth/ExecuteJob>
 #include <QFile>
-#include <QFileInfo>
 #include <QQmlExtensionPlugin>
 #include <QRegularExpression>
 #include <QStringList>
@@ -9,15 +10,13 @@
 namespace {
 const auto chargeBehaviourPath = QStringLiteral("/sys/class/power_supply/battery/charge_behaviour");
 
-QStringList readTokens(const QString &path, QString *rawOut = nullptr)
+QStringList readTokens(const QString &path)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return {};
 
     const QString text = QString::fromUtf8(file.readAll()).trimmed();
-    if (rawOut)
-        *rawOut = text;
     if (text.isEmpty())
         return {};
 
@@ -30,6 +29,7 @@ class BypassCharging : public QObject
     Q_OBJECT
     Q_PROPERTY(bool available READ available NOTIFY stateChanged)
     Q_PROPERTY(bool active READ active NOTIFY stateChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
 
 public:
@@ -40,14 +40,14 @@ public:
 
     bool available() const { return m_available; }
     bool active() const { return m_active; }
+    bool busy() const { return m_busy; }
     QString error() const { return m_error; }
 
     Q_INVOKABLE void refresh()
     {
         const QStringList tokens = readTokens(chargeBehaviourPath);
-        const bool supportsInhibit = tokens.contains(QStringLiteral("inhibit-charge"))
+        const bool available = tokens.contains(QStringLiteral("inhibit-charge"))
             || tokens.contains(QStringLiteral("[inhibit-charge]"));
-        const bool available = supportsInhibit && QFileInfo(chargeBehaviourPath).isWritable();
         const bool active = tokens.contains(QStringLiteral("[inhibit-charge]"));
 
         if (m_available == available && m_active == active)
@@ -60,27 +60,32 @@ public:
 
     Q_INVOKABLE void toggle()
     {
+        if (m_busy)
+            return;
         refresh();
         if (!m_available) {
             setError(tr("Bypass charging is unavailable"));
             return;
         }
 
-        const QByteArray target = m_active ? QByteArrayLiteral("auto\n")
-                                           : QByteArrayLiteral("inhibit-charge\n");
-        QFile file(chargeBehaviourPath);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Unbuffered)
-            || file.write(target) != target.size()) {
-            setError(tr("Could not set bypass charging: %1").arg(file.errorString()));
-            return;
-        }
-
-        setError({});
-        refresh();
+        KAuth::Action action(QStringLiteral("org.kde.powerdevil.chargethresholdhelper.setbypasscharging"));
+        action.setHelperId(QStringLiteral("org.kde.powerdevil.chargethresholdhelper"));
+        action.setArguments({{QStringLiteral("enabled"), !m_active}});
+        auto *job = action.execute();
+        m_busy = true;
+        Q_EMIT busyChanged();
+        connect(job, &KJob::result, this, [this, job] {
+            setError(job->error() ? tr("Could not set bypass charging: %1").arg(job->errorText()) : QString());
+            refresh();
+            m_busy = false;
+            Q_EMIT busyChanged();
+        });
+        job->start();
     }
 
 Q_SIGNALS:
     void stateChanged();
+    void busyChanged();
     void errorChanged();
 
 private:
@@ -95,6 +100,7 @@ private:
 
     bool m_available = false;
     bool m_active = false;
+    bool m_busy = false;
     QString m_error;
 };
 
