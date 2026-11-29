@@ -1,0 +1,7 @@
+{
+    "KPlugin": {
+        "Name": "AlphaPlus Automatic Brightness",
+        "Description": "Apply the LG SW43410 brightness policy",
+        "EnabledByDefault": true
+    }
+}

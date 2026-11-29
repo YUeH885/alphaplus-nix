@@ -193,6 +193,7 @@ in
 
   environment.systemPackages = with pkgs; [
     helpers
+    alphaplus-auto-brightness
     alphaplus-flashlight
     alphaplus-bypass-charging
     alphaplus-nfc
