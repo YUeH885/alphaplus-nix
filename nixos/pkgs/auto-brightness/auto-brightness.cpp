@@ -16,6 +16,7 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDBusServiceWatcher>
+#include <QFile>
 #include <QPointer>
 #include <QScopedValueRollback>
 #include <QTimer>
@@ -30,6 +31,7 @@ const auto sensorPath = u"/net/hadess/SensorProxy"_s;
 const auto propertiesInterface = u"org.freedesktop.DBus.Properties"_s;
 const auto controlPath = u"/org/alphaplus/AutomaticBrightness"_s;
 const auto sensorConnection = u"alphaplus-automatic-brightness"_s;
+const auto sunlightControl = u"/sys/class/backlight/ae94000.dsi.0/device/sunlight_enhancement"_s;
 }
 
 class AutomaticBrightness final : public Plugin
@@ -48,6 +50,11 @@ public:
         m_timer.setSingleShot(true);
         m_timer.setTimerType(Qt::PreciseTimer);
         connect(&m_timer, &QTimer::timeout, this, &AutomaticBrightness::updateBrightness);
+        m_sunlightTimer.setSingleShot(true);
+        m_sunlightTimer.setTimerType(Qt::PreciseTimer);
+        connect(&m_sunlightTimer, &QTimer::timeout, this, [this] {
+            setSunlightEnhancement(false);
+        });
 
         m_sensorBus.connect(sensorService, sensorPath, propertiesInterface, u"PropertiesChanged"_s,
                             this, SLOT(sensorChanged(QString,QVariantMap,QStringList)));
@@ -78,6 +85,7 @@ public:
 
     ~AutomaticBrightness() override
     {
+        stopSunlightEnhancement();
         QDBusConnection::disconnectFromBus(sensorConnection);
         QDBusConnection::sessionBus().unregisterObject(controlPath);
     }
@@ -326,6 +334,7 @@ private:
     void resetBrightness()
     {
         m_timer.stop();
+        stopSunlightEnhancement();
         m_light.reading.clear();
         m_policy.reset();
     }
@@ -344,6 +353,36 @@ private:
         }
         if (update.brightness && *update.brightness != m_panel->brightnessSetting()) {
             applyBrightness(*update.brightness, BackendOutput::BrightnessReason::AutomaticBrightness);
+        }
+        if (update.brightness) {
+            if (*lux <= 9000) {
+                stopSunlightEnhancement();
+            } else if (*lux >= 20000 && !m_sunlightTimer.isActive() && setSunlightEnhancement(true)) {
+                // LG limits each period of enhanced contrast to three minutes.
+                m_sunlightTimer.start(std::chrono::minutes(3));
+            }
+        }
+    }
+
+    bool setSunlightEnhancement(bool enabled)
+    {
+        QFile control(sunlightControl);
+        if (!control.exists()) {
+            return false;
+        }
+        const QByteArray value = enabled ? "1\n" : "0\n";
+        if (!control.open(QIODevice::WriteOnly | QIODevice::Unbuffered) || control.write(value) != value.size()) {
+            qWarning("Could not change SW43410 sunlight enhancement: %s", qPrintable(control.errorString()));
+            return false;
+        }
+        return true;
+    }
+
+    void stopSunlightEnhancement()
+    {
+        if (m_sunlightTimer.isActive()) {
+            m_sunlightTimer.stop();
+            setSunlightEnhancement(false);
         }
     }
 
@@ -380,6 +419,7 @@ private:
     QDBusServiceWatcher m_sensorWatcher;
     QPointer<BackendOutput> m_panel;
     QTimer m_timer;
+    QTimer m_sunlightTimer;
     Sw43410Brightness m_policy;
     Sensor m_light{u"Light"_s, u"HasAmbientLight"_s, u"LightLevel"_s};
     Sensor m_orientation{u"Accelerometer"_s, u"HasAccelerometer"_s, u"AccelerometerOrientation"_s};

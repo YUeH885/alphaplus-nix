@@ -39,6 +39,9 @@ in
   systemd.packages = [ pkgs.feedbackd ];
   # Preserve numeric 70-/72- rule ordering ahead of systemd 73-seat-late.rules for uaccess ACLs.
   services.udev.packages = [ pkgs.feedbackd udevRules ];
+  services.udev.extraRules = ''
+    ACTION=="add|bind", SUBSYSTEM=="mipi-dsi", DRIVER=="panel-lg-sw43410", TEST=="sunlight_enhancement", RUN+="${pkgs.coreutils}/bin/chgrp video /sys%p/sunlight_enhancement", RUN+="${pkgs.coreutils}/bin/chmod g+w /sys%p/sunlight_enhancement"
+  '';
 
   users.groups.feedbackd = { };
 
