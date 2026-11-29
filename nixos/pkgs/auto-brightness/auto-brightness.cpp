@@ -52,14 +52,17 @@ public:
         m_sensorBus.connect(sensorService, sensorPath, propertiesInterface, u"PropertiesChanged"_s,
                             this, SLOT(sensorChanged(QString,QVariantMap,QStringList)));
         connect(&m_sensorWatcher, &QDBusServiceWatcher::serviceOwnerChanged, this, [this] {
-            ++m_sensorGeneration;
-            m_claimRequested = false;
-            m_claimed = false;
-            m_sensorAvailable = false;
+            ++m_ownerGeneration;
+            for (auto *sensor : {&m_light, &m_orientation, &m_proximity}) {
+                ++sensor->generation;
+                sensor->state = Sensor::Inactive;
+                sensor->available = false;
+                sensor->reading.clear();
+            }
             m_unit.clear();
-            resetReading();
-            refreshSensor();
-            updateSubscription();
+            resetBrightness();
+            syncSensors();
+            refreshAvailability();
         });
 
         if (!QDBusConnection::sessionBus().registerObject(controlPath, this,
@@ -69,7 +72,7 @@ public:
 
         connect(kwinApp()->outputBackend(), &OutputBackend::outputsQueried,
                 this, &AutomaticBrightness::refreshPanel, Qt::QueuedConnection);
-        refreshSensor();
+        refreshAvailability();
         refreshPanel();
     }
 
@@ -93,7 +96,6 @@ public Q_SLOTS:
         m_enabled = enabled;
         m_config.writeEntry("Enabled", enabled);
         m_config.sync();
-        updateSubscription();
         syncPanel();
     }
 
@@ -106,82 +108,141 @@ private Q_SLOTS:
         if (interface != sensorService) {
             return;
         }
-        if (invalidated.contains(u"HasAmbientLight"_s) || invalidated.contains(u"LightLevelUnit"_s)
-            || invalidated.contains(u"LightLevel"_s)) {
-            refreshSensor();
+        if (invalidated.contains(u"HasAmbientLight"_s) || invalidated.contains(u"HasAccelerometer"_s)
+            || invalidated.contains(u"HasProximity"_s) || invalidated.contains(u"LightLevelUnit"_s)) {
+            refreshAvailability();
         }
-        readSensorProperties(changed);
+        readAvailability(changed);
+        for (auto *sensor : {&m_light, &m_orientation, &m_proximity}) {
+            if (const auto value = changed.constFind(sensor->readingProperty); value != changed.cend()) {
+                readSensor(*sensor, *value);
+            } else if (invalidated.contains(sensor->readingProperty)) {
+                refreshReading(*sensor);
+            }
+        }
+        syncSensors();
+        updateBrightness();
     }
 
 private:
-    bool available() const { return m_panel && m_sensorAvailable; }
+    struct Sensor {
+        enum State { Inactive, Pending, Claimed, Failed };
 
-    void setLightSubscription(bool requested)
+        const QString name;
+        const QString availabilityProperty;
+        const QString readingProperty;
+        State state = Inactive;
+        unsigned generation = 0;
+        bool available = false;
+        QVariant reading{};
+    };
+
+    bool available() const { return m_panel && m_light.available && m_unit == u"lux"_s; }
+
+    void setSubscription(Sensor &sensor, bool requested)
     {
-        m_claimRequested = requested;
-        m_claimed = false;
-        ++m_sensorGeneration;
-        resetReading();
+        if (requested == (sensor.state != Sensor::Inactive)) {
+            return;
+        }
+        sensor.state = requested ? Sensor::Pending : Sensor::Inactive;
+        ++sensor.generation;
+        sensor.reading.clear();
+        if (&sensor == &m_light) {
+            resetBrightness();
+        }
 
         const auto request = QDBusMessage::createMethodCall(sensorService, sensorPath, sensorService,
-                                                           requested ? u"ClaimLight"_s : u"ReleaseLight"_s);
+                                                           (requested ? u"Claim"_s : u"Release"_s) + sensor.name);
         if (!requested) {
             m_sensorBus.call(request, QDBus::NoBlock);
             return;
         }
 
-        // SensorProxy can still expose the previous light level until ClaimLight returns.
+        // SensorProxy can keep the previous sample until the claim completes.
         auto *watcher = new QDBusPendingCallWatcher(m_sensorBus.asyncCall(request), this);
-        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, generation = m_sensorGeneration](auto *call) {
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, &sensor, generation = sensor.generation](auto *call) {
             const QDBusPendingReply<> reply = *call;
             call->deleteLater();
-            if (generation != m_sensorGeneration) {
+            if (generation != sensor.generation) {
                 return;
             }
             if (reply.isError()) {
-                qWarning("Could not claim ambient light readings: %s", qPrintable(reply.error().message()));
-                return;
+                qWarning("Could not claim %s sensor: %s", qPrintable(sensor.name), qPrintable(reply.error().message()));
+                sensor.state = Sensor::Failed;
+            } else {
+                sensor.state = Sensor::Claimed;
+                refreshReading(sensor);
             }
-            m_claimed = true;
-            refreshSensor();
+            syncSensors();
         });
     }
 
-    void refreshSensor()
+    void refreshAvailability()
     {
         auto request = QDBusMessage::createMethodCall(sensorService, sensorPath, propertiesInterface, u"GetAll"_s);
         request << sensorService;
         auto *watcher = new QDBusPendingCallWatcher(m_sensorBus.asyncCall(request), this);
-        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, generation = m_sensorGeneration](auto *call) {
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, generation = m_ownerGeneration](auto *call) {
             const QDBusPendingReply<QVariantMap> reply = *call;
             call->deleteLater();
-            if (generation == m_sensorGeneration && !reply.isError()) {
-                readSensorProperties(reply.value());
+            if (generation == m_ownerGeneration && !reply.isError()) {
+                readAvailability(reply.value());
+                syncSensors();
             }
         });
     }
 
-    void readSensorProperties(const QVariantMap &properties)
+    void refreshReading(Sensor &sensor)
     {
-        if (const auto available = properties.constFind(u"HasAmbientLight"_s); available != properties.cend()) {
-            m_sensorAvailable = available->toBool();
+        if (sensor.state != Sensor::Claimed) {
+            return;
+        }
+        auto request = QDBusMessage::createMethodCall(sensorService, sensorPath, propertiesInterface, u"Get"_s);
+        request << sensorService << sensor.readingProperty;
+        auto *watcher = new QDBusPendingCallWatcher(m_sensorBus.asyncCall(request), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, &sensor, generation = sensor.generation](auto *call) {
+            const QDBusPendingReply<QDBusVariant> reply = *call;
+            call->deleteLater();
+            if (generation == sensor.generation && !reply.isError()) {
+                readSensor(sensor, reply.value().variant());
+                syncSensors();
+                updateBrightness();
+            }
+        });
+    }
+
+    void readAvailability(const QVariantMap &properties)
+    {
+        for (auto *sensor : {&m_light, &m_orientation, &m_proximity}) {
+            if (const auto available = properties.constFind(sensor->availabilityProperty); available != properties.cend()) {
+                sensor->available = available->toBool();
+            }
         }
         if (const auto unit = properties.constFind(u"LightLevelUnit"_s); unit != properties.cend()) {
             m_unit = unit->toString();
         }
-        updateSubscription();
-        if (!m_claimed || m_unit != u"lux"_s) {
-            resetReading();
+    }
+
+    void readSensor(Sensor &sensor, const QVariant &reading)
+    {
+        if (sensor.state != Sensor::Claimed) {
             return;
         }
-        if (const auto value = properties.constFind(u"LightLevel"_s); value != properties.cend()) {
-            bool valid = false;
-            const double lux = value->toDouble(&valid);
-            if (valid && std::isfinite(lux) && lux >= 0) {
-                m_lux = lux;
-                updateBrightness();
-            }
+        // An indeterminate angle keeps the last known grip orientation.
+        if (&sensor == &m_orientation && reading.toString() == u"undefined"_s) {
+            return;
         }
+        sensor.reading = reading;
+    }
+
+    std::optional<double> lightLevel() const
+    {
+        if (m_occluded || m_light.state != Sensor::Claimed || m_unit != u"lux"_s) {
+            return std::nullopt;
+        }
+        bool valid = false;
+        const double lux = m_light.reading.toDouble(&valid);
+        return valid && std::isfinite(lux) && lux >= 0 ? std::optional{lux} : std::nullopt;
     }
 
     void refreshPanel()
@@ -195,7 +256,7 @@ private:
                 disconnect(m_panel, nullptr, this, nullptr);
             }
             m_panel = panel;
-            resetReading();
+            resetBrightness();
             if (panel) {
                 for (const auto signal : {&BackendOutput::capabilitiesChanged, &BackendOutput::enabledChanged,
                                           &BackendOutput::dpmsModeChanged, &BackendOutput::automaticBrightnessChanged}) {
@@ -213,7 +274,7 @@ private:
 
     void syncPanel()
     {
-        updateSubscription();
+        syncSensors();
         if (!m_panel) {
             return;
         }
@@ -233,12 +294,27 @@ private:
         }
     }
 
-    void updateSubscription()
+    void syncSensors()
     {
-        const bool claim = m_enabled && available() && m_panel->isEnabled()
+        const bool active = m_enabled && available() && m_panel->isEnabled()
             && m_panel->dpmsMode() == BackendOutput::DpmsMode::On;
-        if (claim != m_claimRequested) {
-            setLightSubscription(claim);
+        setSubscription(m_light, active);
+        setSubscription(m_orientation, active && m_orientation.available && m_proximity.available);
+        const auto orientation = m_orientation.reading.toString();
+        const bool landscape = orientation == u"left-up"_s || orientation == u"right-up"_s;
+        setSubscription(m_proximity, active && m_proximity.available && landscape);
+
+        // Hold the target until the proximity sensor has a fresh sample.
+        const bool occluded = m_proximity.state == Sensor::Pending
+            || (m_proximity.state == Sensor::Claimed && (!m_proximity.reading.isValid() || m_proximity.reading.toBool()));
+        if (m_occluded != occluded) {
+            m_occluded = occluded;
+            m_timer.stop();
+            m_policy.cancelTransition();
+            m_light.reading.clear();
+            if (!occluded) {
+                refreshReading(m_light);
+            }
         }
         if (m_reportedAvailable != available() || m_reportedEnabled != m_enabled) {
             m_reportedAvailable = available();
@@ -247,20 +323,21 @@ private:
         }
     }
 
-    void resetReading()
+    void resetBrightness()
     {
         m_timer.stop();
-        m_lux.reset();
+        m_light.reading.clear();
         m_policy.reset();
     }
 
     void updateBrightness()
     {
-        if (!m_claimed || !m_panel || !m_lux || m_panel->dpmsMode() != BackendOutput::DpmsMode::On) {
+        const auto lux = lightLevel();
+        if (!lux || !m_panel || !m_panel->isEnabled() || m_panel->dpmsMode() != BackendOutput::DpmsMode::On) {
             return;
         }
         const auto now = Sw43410Brightness::Clock::now();
-        const auto update = m_policy.update(*m_lux, now);
+        const auto update = m_policy.update(*lux, now);
         m_timer.stop();
         if (update.deadline) {
             m_timer.start(std::chrono::ceil<std::chrono::milliseconds>(*update.deadline - now));
@@ -276,10 +353,10 @@ private:
             return;
         }
         syncPanel();
-        if (m_claimed && m_lux) {
+        if (const auto lux = lightLevel()) {
             const int index = Sw43410Brightness::preferenceIndex(m_panel->brightnessSetting());
-            m_policy.setPreference(*m_lux, index);
-            m_config.writeEntry("Lux", *m_lux);
+            m_policy.setPreference(*lux, index);
+            m_config.writeEntry("Lux", *lux);
             m_config.writeEntry("Index", index);
             m_config.sync();
         }
@@ -304,15 +381,15 @@ private:
     QPointer<BackendOutput> m_panel;
     QTimer m_timer;
     Sw43410Brightness m_policy;
-    std::optional<double> m_lux;
+    Sensor m_light{u"Light"_s, u"HasAmbientLight"_s, u"LightLevel"_s};
+    Sensor m_orientation{u"Accelerometer"_s, u"HasAccelerometer"_s, u"AccelerometerOrientation"_s};
+    Sensor m_proximity{u"Proximity"_s, u"HasProximity"_s, u"ProximityNear"_s};
     QString m_unit;
-    unsigned m_sensorGeneration = 0;
+    unsigned m_ownerGeneration = 0;
     bool m_enabled;
-    bool m_sensorAvailable = false;
     bool m_reportedEnabled = false;
     bool m_reportedAvailable = false;
-    bool m_claimRequested = false;
-    bool m_claimed = false;
+    bool m_occluded = false;
     bool m_applying = false;
 };
 

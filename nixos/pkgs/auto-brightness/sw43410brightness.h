@@ -51,8 +51,13 @@ public:
     void reset()
     {
         m_lux.reset();
-        m_pending.reset();
+        cancelTransition();
         m_highStep = 0;
+    }
+
+    void cancelTransition()
+    {
+        m_pending.reset();
     }
 
     void setPreference(double lux, int index)
