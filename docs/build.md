@@ -41,6 +41,22 @@ nix build --no-link --option extra-platforms "" --option builders "" \
   --override-input linux-src "git+file://$PWD/source/linux?shallow=1" .#kernel
 ```
 
+### 交叉内核编译缓存
+
+交叉内核构建使用 Nix 沙箱内的 `/var/cache/alphaplus-ccache`。在使用 `nixbld` 构建组的工作站上创建缓存目录：
+
+```bash
+sudo install -d -m 2770 -o root -g nixbld /var/cache/alphaplus-ccache
+```
+
+将下列配置加入工作站的 `/etc/nix/nix.conf`，然后执行 `sudo systemctl restart nix-daemon`：
+
+```ini
+extra-sandbox-paths = /var/cache/alphaplus-ccache?
+```
+
+缓存目录可写时，内核构建会复用已缓存的编译结果。用 `sudo ccache --dir /var/cache/alphaplus-ccache --show-stats` 查看命中情况。
+
 ## 更新部署
 
 - **从工作站推送更新**：`tools/deploy-nixos.sh` 自动按主机架构选用 `alphaplus-cross` 或 `alphaplus`，通过 `nixos-rebuild switch` 构建并切换到目标设备（默认主机名 `alphaplus`）。
