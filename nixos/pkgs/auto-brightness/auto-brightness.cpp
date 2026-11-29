@@ -53,6 +53,7 @@ public:
                             this, SLOT(sensorChanged(QString,QVariantMap,QStringList)));
         connect(&m_sensorWatcher, &QDBusServiceWatcher::serviceOwnerChanged, this, [this] {
             ++m_sensorGeneration;
+            m_claimRequested = false;
             m_claimed = false;
             m_sensorAvailable = false;
             m_unit.clear();
@@ -115,10 +116,35 @@ private Q_SLOTS:
 private:
     bool available() const { return m_panel && m_sensorAvailable; }
 
-    void callSensor(const QString &method)
+    void setLightSubscription(bool requested)
     {
-        auto request = QDBusMessage::createMethodCall(sensorService, sensorPath, sensorService, method);
-        m_sensorBus.call(request, QDBus::NoBlock);
+        m_claimRequested = requested;
+        m_claimed = false;
+        ++m_sensorGeneration;
+        resetReading();
+
+        const auto request = QDBusMessage::createMethodCall(sensorService, sensorPath, sensorService,
+                                                           requested ? u"ClaimLight"_s : u"ReleaseLight"_s);
+        if (!requested) {
+            m_sensorBus.call(request, QDBus::NoBlock);
+            return;
+        }
+
+        // SensorProxy can still expose the previous light level until ClaimLight returns.
+        auto *watcher = new QDBusPendingCallWatcher(m_sensorBus.asyncCall(request), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, generation = m_sensorGeneration](auto *call) {
+            const QDBusPendingReply<> reply = *call;
+            call->deleteLater();
+            if (generation != m_sensorGeneration) {
+                return;
+            }
+            if (reply.isError()) {
+                qWarning("Could not claim ambient light readings: %s", qPrintable(reply.error().message()));
+                return;
+            }
+            m_claimed = true;
+            refreshSensor();
+        });
     }
 
     void refreshSensor()
@@ -211,13 +237,8 @@ private:
     {
         const bool claim = m_enabled && available() && m_panel->isEnabled()
             && m_panel->dpmsMode() == BackendOutput::DpmsMode::On;
-        if (claim != m_claimed) {
-            m_claimed = claim;
-            resetReading();
-            callSensor(claim ? u"ClaimLight"_s : u"ReleaseLight"_s);
-            if (claim) {
-                refreshSensor();
-            }
+        if (claim != m_claimRequested) {
+            setLightSubscription(claim);
         }
         if (m_reportedAvailable != available() || m_reportedEnabled != m_enabled) {
             m_reportedAvailable = available();
@@ -290,6 +311,7 @@ private:
     bool m_sensorAvailable = false;
     bool m_reportedEnabled = false;
     bool m_reportedAvailable = false;
+    bool m_claimRequested = false;
     bool m_claimed = false;
     bool m_applying = false;
 };
