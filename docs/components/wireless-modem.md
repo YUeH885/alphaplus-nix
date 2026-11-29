@@ -2,7 +2,7 @@
 
 ## WLAN（WCN3990）
 
-- 使用 `ath10k_snoc` 与 mac80211/cfg80211（含 VHT160 副 80 MHz DFS 与 1x1 NSS/VHT MCS 修复），由 [firmware.nix](../../nixos/modules/hardware/firmware.nix) 提供 `wlanmdsp.mbn`、`board.bin` 与 `firmware-5.bin`。
+- 使用 `ath10k_snoc` 与 mac80211/cfg80211。LM-G820N 的设备树按原厂配置将 VHT 频宽限制到 80 MHz。固件包提供 `wlanmdsp.mbn`、`board.bin` 与 `firmware-5.bin`。[固件模块](../../nixos/modules/hardware/firmware.nix)
 - `ath10k_snoc` 跟踪 CE 中断的实际启用状态，支持基带在 Wi-Fi 初始化期间重启后的自动恢复。
 - [wifi.nix](../../nixos/modules/hardware/wifi.nix) 通过 `alphaplus-wifi-address.service` 在加载驱动前读取本机 `ftm` 分区生成 `/run/alphaplus/firmware/ath10k/WCN3990/hw1.0/wlan_mac.bin`。
 - 由 NetworkManager（`wpa_supplicant` 后端）管理连接并设置 `CN` 监管域，不在镜像内预置 Wi-Fi 凭据。

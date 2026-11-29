@@ -12,7 +12,7 @@
 | MPSS | `modem.mdt`、`modem.bNN`、`modemr.jsn`、`modemuw.jsn`、`modem_pr/` | 原厂 modem |
 | IPA GSI | `qcom/sm8150/lmg820n/ipa_fws.mdt`、`ipa_fws.bNN` | 原厂 modem，由 AP 通过 PAS 加载 |
 | WLFW | `wlanmdsp.mbn` | 原厂 modem，由 `tqftpserv` 提供 |
-| ath10k | `ath10k/WCN3990/hw1.0/{board.bin,firmware-5.bin}` | 原厂板级参数 + 上游 `linux-firmware` |
+| ath10k | `ath10k/WCN3990/hw1.0/{board.bin,firmware-5.bin}` | 原厂 Android 的 `KR_ALL/bdwlan.bin` + 上游 `linux-firmware` |
 | Bluetooth | `qca/lmg820n-crbtfw21.tlv`、`qca/lmg820n-crnv21.bin` | 原厂 vendor |
 | TFA9872 | `Tfa9872.cnt`、`Speaker_afe_custom_topology.bin` | 扬声器 DSP 参数与拓扑 |
 | LC898124EP1 OIS | `onnn/lc898124ep1-lgit-{1,2}.{pm,dm}` | 提取自原厂相机驱动 |
