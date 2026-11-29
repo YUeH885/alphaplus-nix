@@ -8,7 +8,7 @@ LG G8 ThinQ（`LM-G820N`，Qualcomm SM8150 / `alphaplus` 韩版）的 NixOS Flak
 | --- | --- | --- | --- |
 | 平台核心与存储 | 可用 | SM8150、UFS/F2FS、MicroSD、U-Boot extlinux、pstore；未做 UEFI 直启与 TDMB | [platform-core-storage.md](docs/components/platform-core-storage.md) |
 | USB Type-C 与 DP | 可用 | USB 3.1 DRP/OTG、CDC 网卡/串口、DP Alt Mode 双屏输出 | [usb-typec-dp.md](docs/components/usb-typec-dp.md) |
-| 显示、输入与图形 | 可用 | SW43410 1440×3120@60、Adreno 640（Turnip）、触摸板仿真、OSK；缺 AOD/HDR/局部刷新 | [display-input.md](docs/components/display-input.md) |
+| 显示、输入与图形 | 可用 | SW43410 1440×3120@60、ICC 色彩管理、内屏 EDR、Adreno 640（Turnip）、触摸板仿真、OSK | [display-input.md](docs/components/display-input.md) |
 | 电源、充电与热管理 | 可用 | PM8150B + SMB1355 并联 PD 快充、VTS 温控、维护回睡、充电阈值与旁路供电 | [power-charging-thermal.md](docs/components/power-charging-thermal.md) |
 | 无线与 Modem | 可用 | WCN3990 Wi-Fi（VHT160）、WCN3998 蓝牙（FTM MAC）、LTE 移动数据、`imsd` VoLTE 双向通话与 SMS over IP（Spacebar） | [wireless-modem.md](docs/components/wireless-modem.md) |
 | GNSS | 可用 | MPSS QMI LOC、NMEA socket、XTRA / 粗位置注入与 ModemManager / BeaconDB 辅助 GeoClue | [gnss.md](docs/components/gnss.md) |

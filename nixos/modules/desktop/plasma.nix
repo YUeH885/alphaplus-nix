@@ -226,6 +226,8 @@ in
   ];
 
   environment.etc."xdg/powerdevilrc".source = powerdevilrc;
+  environment.etc."colord/icc/alphaplus-sw43410.icc".source =
+    ../../files/desktop/sw43410.icc;
 
   # Run xdg-user-dirs via systemd user unit with C.UTF-8 instead of the zh_CN XDG autostart entry.
   systemd.packages = [ pkgs.xdg-user-dirs ];

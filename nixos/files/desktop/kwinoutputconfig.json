@@ -5,6 +5,8 @@
             {
                 "connectorName": "DSI-1",
                 "autoRotation": "Never",
+                "colorProfileSource": "ICC",
+                "iccProfilePath": "/etc/colord/icc/alphaplus-sw43410.icc",
                 "scale": 2,
                 "transform": "Normal"
             }

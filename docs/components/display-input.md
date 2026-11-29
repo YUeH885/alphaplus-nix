@@ -3,6 +3,7 @@
 ## 显示与 GPU
 
 - **DPU + SW43410 面板**：从 bootloader 继承 `simple-framebuffer`（`0x9d200000`，18 MiB）及 7nm DSI PLL 状态后平滑接管；驱动 1440×3120@60 Hz 命令模式面板（4-lane D-PHY、DSC 1.1、920.1456 MHz），支持空闲 ULPS、44 µs DPU CPU latency QoS、首帧点亮背光（7–1023，BC DIM 平滑调光）及 DSPP IGC/PCC/GC 色彩管线。
+- **色彩与内屏 EDR**：默认 ICC 配置使用原厂 SW43410 MP 的 RGB 色度和白点，以及 QDCM 的 gamma 2.2。原生 KWin 合成 Wayland HDR 内容时按背光余量提高高光亮度，并对 SDR 内容做补偿。HDR 窗口关闭后，背光恢复到之前的亮度。面板沿用 RGB888 DSC 链路。
 - **屏幕亮度**：按内屏背光刻度计，原厂手动范围为 7–777。Plasma 滑块按硬件上限 1023 显示百分比，手动最高约 76%。自动亮度默认关闭，可在「通知和状态」中通过太阳图标切换。插件从 SensorProxy 读取照度，应用原厂 Android 12 的亮度曲线、分段回滞、2 秒提亮和 3 秒调暗延时，以及 4000–42000 lux 的强光档位。默认自动范围为 17–1023，自动模式下手动调光会保存照度和亮度作为偏好锚点。[自动亮度插件](../../nixos/pkgs/auto-brightness/)
 - **横握遮挡保护**：启用自动亮度且内屏亮起时，插件读取手机的物理方向。横握时接近传感器检测到遮挡，屏幕保持当前亮度。移开遮挡或转回竖握后，插件重新读取照度并恢复自动调光。
 - **Adreno 640 与 Turnip**：`CONFIG_DRM_MSM=m` 由 `alphaplus-gpu-module.service` 在 rootfs 挂载后加载。Adreno 640 CCU 可能预读渲染目标所在 64 KiB 区域起点，内核保留 64 KiB VA 对齐 quirk，用户态 [`turnip-alphaplus`](../../nixos/pkgs/turnip/default.nix) 对分配基址做 64 KiB 对齐并替换系统 Freedreno Vulkan ICD。
@@ -21,4 +22,4 @@
 
 ## 未实现
 
-- **高级面板特性**：局部刷新（Partial Update）、息屏显示（AOD）与 HDR 尚未接入。
+- **高级面板特性**：局部刷新（Partial Update）与息屏显示（AOD）尚未接入。
