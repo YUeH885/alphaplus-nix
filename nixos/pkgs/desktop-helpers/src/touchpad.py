@@ -13,8 +13,11 @@ import glob
 import logging
 import os
 import signal
+import struct
 import sys
 import time
+
+import libevdev
 
 from display_orientation import DisplayOrientation, TRANSFORMS
 from screen_lock import ScreenLockMonitor
@@ -24,6 +27,7 @@ GRAB_DELAY = 0.15
 TOUCHPAD_RESOLUTION = 45
 BLANK_SUPPRESSION_TIMEOUT = 1.2
 VIRTUAL_NAME = "LG G8 Touchpad"
+INPUT_EVENT = struct.Struct("llHHi")
 TOUCHPAD_BUS_NAME = "org.alphaplus.Touchpad"
 TOUCHPAD_OBJECT_PATH = "/org/alphaplus/Touchpad"
 TOUCHPAD_SCRIPT_NAME = "alphaplus-touchpad-keyboard"
@@ -88,6 +92,8 @@ def find_key_device(paths, InputDevice, ecodes, name, code):
 class Touchpad:
     def __init__(self, device, ecodes, UInput, AbsInfo, raw_x_max, raw_y_max, initial_transform="Normal"):
         self.device = device
+        self.source = libevdev.Device(open(device.fd, "rb", buffering=0, closefd=False))
+        self.slots = self.source.slots
         self.ecodes = ecodes
         self.UInput = UInput
         self.AbsInfo = AbsInfo
@@ -99,15 +105,9 @@ class Touchpad:
         self.enabled = True
         self.locked = False
         self.grab_when_released = False
-        self.slot = 0
-        self.contacts = {}
+        self.contacts = self.read_contacts()
         self.cancelled = False
-        self.changed = set()
-        self.removed = set()
-        self.ids = {}
-        self.next_id = 1
-        self.pressed = False
-        self.tool = None
+        self.forwarded = {}
         self.suppressed_until = 0.0
         self.suppress_wait_release = False
         self.grabbed_for_suppression = False
@@ -125,7 +125,7 @@ class Touchpad:
                 self.ecodes.EV_ABS: [
                     (self.ecodes.ABS_X, self.AbsInfo(0, 0, width, 0, 0, TOUCHPAD_RESOLUTION)),
                     (self.ecodes.ABS_Y, self.AbsInfo(0, 0, height, 0, 0, TOUCHPAD_RESOLUTION)),
-                    (self.ecodes.ABS_MT_SLOT, self.AbsInfo(0, 0, 9, 0, 0, 0)),
+                    (self.ecodes.ABS_MT_SLOT, self.AbsInfo(0, 0, len(self.slots) - 1, 0, 0, 0)),
                     (self.ecodes.ABS_MT_TRACKING_ID, self.AbsInfo(0, 0, 65535, 0, 0, 0)),
                     (self.ecodes.ABS_MT_POSITION_X, self.AbsInfo(0, 0, width, 0, 0, TOUCHPAD_RESOLUTION)),
                     (self.ecodes.ABS_MT_POSITION_Y, self.AbsInfo(0, 0, height, 0, 0, TOUCHPAD_RESOLUTION)),
@@ -281,122 +281,112 @@ class Touchpad:
 
     def cancel_gesture(self):
         # Include contacts whose frames are still queued on the physical device.
-        while (event := self.device.read_one()) is not None:
-            if event.type != self.ecodes.EV_SYN:
-                self.on_event(event)
+        self.read_frames(forward=False)
         # Device removal cancels libinput's pending taps and drag timers.
         old_path = self.virtual.device.path
         self.virtual.close()
         self.virtual = self._create_virtual()
         if self.on_virtual_replaced:
             self.on_virtual_replaced(old_path, self.virtual.device.path)
-        self.ids.clear()
-        self.changed.clear()
-        self.removed.clear()
-        self.pressed = False
-        self.tool = None
+        self.forwarded.clear()
         self.cancelled = bool(self.contacts)
 
     def release(self):
-        # Lift every forwarded contact so the virtual touchpad cannot stick.
-        for slot in sorted(self.ids):
-            self.virtual.write(self.ecodes.EV_ABS, self.ecodes.ABS_MT_SLOT, slot)
-            self.virtual.write(self.ecodes.EV_ABS, self.ecodes.ABS_MT_TRACKING_ID, -1)
-        self.ids.clear()
-        if self.pressed:
-            self.pressed = False
-            self.virtual.write(self.ecodes.EV_KEY, self.ecodes.BTN_TOUCH, 0)
-        if self.tool is not None:
-            self.virtual.write(self.ecodes.EV_KEY, self.tool, 0)
-            self.tool = None
-        self.virtual.syn()
+        self.forward({}, (0, 0))
 
     def on_readable(self, fd, condition):
-        while True:
-            event = self.device.read_one()
-            if event is None:
-                break
-            self.on_event(event)
+        self.read_frames(forward=True)
         return True
 
-    def on_event(self, event):
-        ecodes = self.ecodes
-        if event.type == ecodes.EV_ABS:
-            if event.code == ecodes.ABS_MT_SLOT:
-                self.slot = event.value
-            elif event.code == ecodes.ABS_MT_TRACKING_ID:
-                self.on_tracking_id(event.value)
-            elif event.code in (ecodes.ABS_MT_POSITION_X, ecodes.ABS_MT_POSITION_Y):
-                contact = self.contacts.get(self.slot)
-                if contact is not None:
-                    index = 0 if event.code == ecodes.ABS_MT_POSITION_X else 1
-                    contact[index] = event.value
-                    self.changed.add(self.slot)
-        elif event.type == ecodes.EV_SYN and event.code == ecodes.SYN_REPORT:
-            self.on_frame()
+    def read_contacts(self):
+        # The kernel can omit unchanged axes even when a slot gets a new tracking ID.
+        contacts = {}
+        for index, slot in enumerate(self.slots):
+            tracking_id = slot[libevdev.ABS_MT_TRACKING_ID]
+            if tracking_id >= 0:
+                contacts[index] = (tracking_id, slot[libevdev.ABS_MT_POSITION_X],
+                                   slot[libevdev.ABS_MT_POSITION_Y])
+        return contacts
 
-    def on_tracking_id(self, value):
-        if value >= 0:
-            self.contacts[self.slot] = [None, None]
-            self.changed.add(self.slot)
-        elif self.slot in self.contacts:
-            del self.contacts[self.slot]
-            self.changed.add(self.slot)
-            self.removed.add(self.slot)
+    def read_frames(self, forward):
+        while True:
+            try:
+                for event in self.source.events():
+                    if event.code == libevdev.SYN_REPORT:
+                        self.contacts = self.read_contacts()
+                        if forward:
+                            self.on_frame((event.sec, event.usec))
+                return
+            except libevdev.EventsDroppedException:
+                for _ in self.source.sync():
+                    pass
+                self.contacts = self.read_contacts()
+                # A missing frame can split a gesture that is still in progress.
+                self.cancelled = bool(self.contacts)
+                if forward:
+                    self.release()
+                    self.on_frame((0, 0))
 
-    def on_frame(self):
+    def on_frame(self, timestamp):
         if not self.contacts and self.grab_when_released:
             self.grab_if_enabled()
         if not self.is_suppressed() and not self.locked:
             if self.cancelled:
                 self.cancelled = bool(self.contacts)
             elif self.enabled and self.grabbed:
-                self.forward()
-        self.changed.clear()
-        self.removed.clear()
+                self.forward(self.contacts, timestamp)
 
-    def update_tool(self, count):
-        tools = {1: self.ecodes.BTN_TOOL_FINGER,
-                 2: self.ecodes.BTN_TOOL_DOUBLETAP,
-                 3: self.ecodes.BTN_TOOL_TRIPLETAP}
-        tool = tools.get(count, self.ecodes.BTN_TOOL_QUADTAP if count >= 4 else None)
-        if tool == self.tool:
+    def forward(self, contacts, timestamp):
+        if contacts == self.forwarded:
             return
-        if self.tool is not None:
-            self.virtual.write(self.ecodes.EV_KEY, self.tool, 0)
-        self.tool = tool
-        if tool is not None:
-            self.virtual.write(self.ecodes.EV_KEY, tool, 1)
 
-    def forward(self):
-        if not self.changed and not self.removed:
-            return
-        touching = bool(self.contacts)
-        if touching != self.pressed:
-            self.pressed = touching
-            self.virtual.write(self.ecodes.EV_KEY, self.ecodes.BTN_TOUCH, 1 if touching else 0)
-        self.update_tool(len(self.contacts))
-        for slot in sorted(self.changed | self.removed):
-            self.virtual.write(self.ecodes.EV_ABS, self.ecodes.ABS_MT_SLOT, slot)
-            if slot in self.removed:
-                if slot in self.ids:
-                    self.virtual.write(self.ecodes.EV_ABS, self.ecodes.ABS_MT_TRACKING_ID, -1)
-                    del self.ids[slot]
+        ecodes = self.ecodes
+        events = []
+        if bool(contacts) != bool(self.forwarded):
+            events.append((ecodes.EV_KEY, ecodes.BTN_TOUCH, int(bool(contacts))))
+        tools = (None, ecodes.BTN_TOOL_FINGER, ecodes.BTN_TOOL_DOUBLETAP,
+                 ecodes.BTN_TOOL_TRIPLETAP, ecodes.BTN_TOOL_QUADTAP)
+        old_tool = tools[min(len(self.forwarded), len(tools) - 1)]
+        new_tool = tools[min(len(contacts), len(tools) - 1)]
+        if old_tool != new_tool:
+            if old_tool is not None:
+                events.append((ecodes.EV_KEY, old_tool, 0))
+            if new_tool is not None:
+                events.append((ecodes.EV_KEY, new_tool, 1))
+
+        for slot in sorted(self.forwarded.keys() | contacts.keys()):
+            previous = self.forwarded.get(slot)
+            current = contacts.get(slot)
+            if current == previous:
                 continue
-            raw_x, raw_y = self.contacts[slot]
+            events.append((ecodes.EV_ABS, ecodes.ABS_MT_SLOT, slot))
+            old_id = previous[0] if previous else -1
+            new_id = current[0] if current else -1
+            if old_id != new_id:
+                if old_id >= 0:
+                    events.append((ecodes.EV_ABS, ecodes.ABS_MT_TRACKING_ID, -1))
+                if new_id >= 0:
+                    events.append((ecodes.EV_ABS, ecodes.ABS_MT_TRACKING_ID, new_id))
+            if current:
+                _, raw_x, raw_y = current
+                x, y = self.transform_coordinates(raw_x, raw_y)
+                events.append((ecodes.EV_ABS, ecodes.ABS_MT_POSITION_X, x))
+                events.append((ecodes.EV_ABS, ecodes.ABS_MT_POSITION_Y, y))
+
+        if contacts:
+            # The source's single-touch axes follow the oldest active contact.
+            raw_x = self.source.value[libevdev.ABS_X]
+            raw_y = self.source.value[libevdev.ABS_Y]
             if raw_x is None or raw_y is None:
-                continue
-            if slot not in self.ids:
-                self.ids[slot] = self.next_id
-                self.next_id += 1
-                self.virtual.write(self.ecodes.EV_ABS, self.ecodes.ABS_MT_TRACKING_ID,
-                                   self.ids[slot])
+                _, raw_x, raw_y = next(iter(contacts.values()))
             x, y = self.transform_coordinates(raw_x, raw_y)
-            self.virtual.write(self.ecodes.EV_ABS, self.ecodes.ABS_MT_POSITION_X, x)
-            self.virtual.write(self.ecodes.EV_ABS, self.ecodes.ABS_MT_POSITION_Y, y)
-            self.virtual.write(self.ecodes.EV_ABS, self.ecodes.ABS_X, x)
-            self.virtual.write(self.ecodes.EV_ABS, self.ecodes.ABS_Y, y)
-        self.virtual.syn()
+            events.append((ecodes.EV_ABS, ecodes.ABS_X, x))
+            events.append((ecodes.EV_ABS, ecodes.ABS_Y, y))
+
+        # Keep the hardware cadence when multiple frames arrive in one dispatch.
+        events.append((ecodes.EV_SYN, ecodes.SYN_REPORT, 0))
+        os.write(self.virtual.fd, b"".join(INPUT_EVENT.pack(*timestamp, *event) for event in events))
+        self.forwarded = contacts
 
     def toggle_mode(self):
         self.restore_touchpad = False

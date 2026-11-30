@@ -11,6 +11,7 @@ let
     dbus-python
     pygobject3
     evdev
+    libevdev
     pywayland
   ];
   touchpadKeyboardJs = ../../files/desktop/touchpad-keyboard.js;
