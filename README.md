@@ -21,7 +21,9 @@ LG G8 ThinQ（`LM-G820N`，Qualcomm SM8150 / `alphaplus` 韩版）的 NixOS Flak
 
 ## 快速开始
 
-仓库默认启用 Cloudflare R2 二进制缓存（`https://alphaplus-nix.hwrng.dev`），设备端与外部构建机可直接拉取预编译的内核与定制包：
+仓库默认启用 Cloudflare R2 二进制缓存（`https://alphaplus-nix.hwrng.dev`），设备端与外部构建机可直接拉取预编译的内核与定制包。
+
+首次安装按刷写指南安装 U-Boot，并从 Android 的 `userdata` 尾部划出 64 GiB 的 `linux` 分区。 [分区教程](docs/flashing-and-recovery.md#从-userdata-划出-linux-分区)
 
 ```bash
 # 1. 构建可刷写镜像（dist/boot.img、dist/boot.ext4、dist/rootfs.f2fs）
