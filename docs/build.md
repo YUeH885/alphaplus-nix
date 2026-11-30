@@ -59,7 +59,9 @@ extra-sandbox-paths = /var/cache/alphaplus-ccache?
 
 ## 更新部署
 
-- **从工作站推送更新**：`tools/deploy-nixos.sh` 自动按主机架构选用 `alphaplus-cross` 或 `alphaplus`，通过 `nixos-rebuild switch` 构建并切换到目标设备（默认主机名 `alphaplus`）。
+- **从工作站推送更新**：工作站需安装 `nixos-rebuild`。`tools/deploy-nixos.sh` 按工作站架构选用 `alphaplus-cross` 或 `alphaplus`，在本机构建后通过 SSH 切换目标设备（默认主机名 `alphaplus`）。
+  - 构建前，脚本默认使用 `SUBSTITUTER=ssh-ng://<目标>` 将目标设备当前系统闭包中本地缺失的路径复制到工作站。可通过 `SUBSTITUTER=` 跳过此步骤。复制失败时，脚本继续本地构建。
+  - 只在信任存储来源时使用 `SEED_NO_CHECK_SIGS=1`，允许本次复制导入未签名的路径。使用 Nix 守护进程时，该选项需要当前用户已受本机 Nix 信任。
 - **直接在设备更新**：设备上已预配置 R2 缓存公钥，可直接运行：
 
 ```bash
