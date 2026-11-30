@@ -1,5 +1,12 @@
 { config, pkgs, lib, ... }:
 
+let
+  # The GICv3 driver picks one online CPU from each mask. Package-wide
+  # affinity therefore sends these IRQs to CPU0 on AlphaPlus.
+  irqbalancePolicy = pkgs.writeShellScript "alphaplus-irqbalance-policy" ''
+    printf '%s\n' 'balance_level=core'
+  '';
+in
 {
   imports = [
     ./boot.nix
@@ -20,7 +27,14 @@
   services.journald.settings.Journal = {
     SystemMaxUse = "200M";
   };
-  systemd.services."user@".serviceConfig.Delegate = "cpu cpuset memory pids";
+  services.irqbalance.enable = true;
+  systemd.services.irqbalance = {
+    environment.IRQBALANCE_BANNED_CPULIST = "4-7";
+    serviceConfig.ExecStart = [
+      ""
+      "${lib.getExe config.services.irqbalance.package} --journal --policyscript=${irqbalancePolicy}"
+    ];
+  };
   boot.kernel.sysctl = {
     "vm.swappiness" = 180;
     "vm.watermark_boost_factor" = 0;

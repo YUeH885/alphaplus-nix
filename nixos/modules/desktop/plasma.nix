@@ -253,6 +253,7 @@ in
       overrideStrategy = "asDropin";
       enableDefaultPath = false;
       after = [ "dbus.service" ];
+      serviceConfig.CPUAffinity = "4-7";
     };
 
     plasma-ksplash = mkTrimmedPlasmaService {
@@ -345,23 +346,6 @@ in
       RuntimeDirectoryMode = "0700";
       StateDirectory = "alphaplus-lockscreen";
       StateDirectoryMode = "0700";
-      Restart = "on-failure";
-      RestartSec = "1s";
-    };
-  };
-
-  systemd.user.services.alphaplus-foreground-placement = {
-    description = "Place foreground applications and Plasma rendering on faster CPUs";
-    after = [ "dbus.service" "plasma-kwin_wayland.service" "plasma-plasmashell.service" ];
-    partOf = [ "graphical-session.target" ];
-    wantedBy = [ "plasma-workspace.target" ];
-    serviceConfig = {
-      Type = "dbus";
-      BusName = "org.alphaplus.ForegroundPlacement";
-      ExecStart = "${helpers}/bin/alphaplus-foreground-placement";
-      ExecStopPost = "${helpers}/bin/alphaplus-foreground-placement --restore";
-      RuntimeDirectory = "alphaplus-foreground-placement";
-      RuntimeDirectoryMode = "0700";
       Restart = "on-failure";
       RestartSec = "1s";
     };
