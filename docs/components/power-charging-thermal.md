@@ -6,6 +6,7 @@
 - **双路并联充电**：内建 `qcom_pm8150b`（主充 / Gen4 FG，BL-T41 3.4 Ah / 3 A / 4.43 V 参数）、`qcom-i2c-pmic` 16-bit I2C 解复用父驱动与 `qcom_smb1355`（SE4 I2C `0x0c`）并联充电；由 TCPM / BC1.2 驱动 5/9 V PD、70% 并联 FCC 分配与 +50 mV FV 偏置，FG 基于 `mem-attn` 与 `msoc-delta` 上报标准电量与电流。
 - **VTS 温控与维护回睡**：`lg,alphaplus-charger` 结合 `xo`/`skin` 热敏电阻做 VTS 估算（DCP/CDP/PD 亮屏 +4°C 补偿）与五档限流（10 / 38.5 / 39 / 40 / 43°C）。主/并充 watchdog（64s / 16s）在挂起时支持 bark 唤醒喂狗，配合 `systemd-suspend.service` 的 `alphaplus-suspend` 包装器通过 `/sys/power/pm_wakeup_irq` 识别维护唤醒，确认无用户输入与外部唤醒后自动回睡。
 - **充电阈值与旁路供电**：在 Plasma 电源管理中设置充电范围，通过托盘「Bypass Charging」开关控制旁路供电。充电辅助程序将阈值和旁路状态写入内核，读回确认后保存到 `/var/lib/alphaplus-charge-control/settings.json`。启动服务在电池设备就绪后恢复设置。 [充电辅助程序](../../nixos/pkgs/bypass-charging/charge-control.cpp) · [启动服务](../../nixos/modules/hardware/charging.nix)
+- **电池健康数据**：Gen4 燃料计在自动充电、上限为 100%、电池温度为 15–44.5°C 时，可从不高于 15% 的内部电量开始学习。充电正常终止后，驱动根据库仑计读数计算满充容量，在 PM8150 SDAM 中保存结果，并通过 `power_supply` 更新 UPower。驱动在启动时恢复已有的校准结果和有效循环记录。
 
 ## 未实现
 
