@@ -2,6 +2,10 @@
 
 let
   firmwareDir = ../../files/firmware;
+  cdspFirmware = lib.fileset.toSource {
+    root = firmwareDir;
+    fileset = lib.fileset.fileFilter (file: lib.hasPrefix "cdsp." file.name) firmwareDir;
+  };
   firmwarePkg = pkgs.runCommand "alphaplus-firmware" { } ''
     mkdir -p $out/lib/firmware
     cp -r --no-preserve=mode ${firmwareDir}/* $out/lib/firmware/
@@ -19,6 +23,10 @@ in
 
   # Userspace daemons and kernel loader require uncompressed raw firmware files
   hardware.firmwareCompression = "none";
+
+  # CDSP must boot before ICC sync can safely drop the bootloader's compute NoC votes.
+  boot.initrd.systemd.contents."/etc/firmware".source = "${cdspFirmware}";
+  boot.kernelParams = [ "firmware_class.path=/etc/firmware" ];
 
   # Compatibility link for services expecting traditional firmware location
   systemd.tmpfiles.rules = [
