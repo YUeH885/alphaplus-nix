@@ -7,7 +7,7 @@
                 "autoRotation": "Never",
                 "colorProfileSource": "ICC",
                 "iccProfilePath": "/etc/colord/icc/alphaplus-sw43410.icc",
-                "scale": 2,
+                "scale": 3,
                 "transform": "Normal"
             }
         ]

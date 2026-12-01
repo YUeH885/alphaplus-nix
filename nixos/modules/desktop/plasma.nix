@@ -46,8 +46,8 @@ let
   };
   desktopOutputs = pkgs.writeText "alphaplus-kwinoutputconfig.json" (
     lib.replaceStrings
-      [ ''"transform": "Normal"'' ]
-      [ ''"transform": "Rotated270"'' ]
+      [ ''"scale": 3'' ''"transform": "Normal"'' ]
+      [ ''"scale": 2'' ''"transform": "Rotated270"'' ]
       (builtins.readFile ../../files/desktop/kwinoutputconfig.json)
   );
   touchShell = pkgs.runCommand "alphaplus-plasma-shell" { nativeBuildInputs = [ pkgs.buildPackages.python3 ]; } ''
