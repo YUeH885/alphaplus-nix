@@ -10,11 +10,28 @@
       "compress_algorithm=zstd"
       "compress_chksum"
       "compress_extension=*"
+      "data_flush"
+      "fsync_mode=strict"
       "atgc"
       "gc_merge"
       "lazytime"
+      "checkpoint_merge"
+      "errors=remount-ro"
     ];
   };
+
+  # Flush dirty data after NixOS activation rewrites /etc and /var/lib/nixos via
+  # rename() without fsync(); F2FS lacks ext4's auto_da_alloc protection.
+  system.activationScripts.alphaplus-sync-etc = {
+    deps = [ "users" "etc" ];
+    text = ''
+      ${pkgs.coreutils}/bin/sync -f /etc /var/lib/nixos
+    '';
+  };
+
+  systemd.tmpfiles.rules = [
+    "w /sys/fs/f2fs/*/cp_interval - - - - 20"
+  ];
 
   fileSystems."/boot" = {
     device = "/dev/disk/by-partlabel/product_a";
