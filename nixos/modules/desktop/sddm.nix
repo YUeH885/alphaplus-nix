@@ -6,12 +6,10 @@ let
   theme = pkgs.runCommand "alphaplus-sddm-theme" {
     nativeBuildInputs = [ pkgs.buildPackages.python3 ];
   } ''
-    mkdir -p root/usr/share/sddm/themes $out/share/sddm/themes
-    cp -r --no-preserve=mode ${plasma-desktop}/share/sddm/themes/breeze root/usr/share/sddm/themes/
-    python3 ${../../files/desktop/sddm}/configure-sddm-theme.py root
-    substituteInPlace root/usr/share/sddm/themes/breeze-alphaplus/PowerKey.qml \
-      --replace-fail "/usr/bin/kscreen-doctor" "${kscreenDoctor}"
-    mv root/usr/share/sddm/themes/breeze-alphaplus $out/share/sddm/themes/
+    mkdir -p "$out/share/sddm/themes"
+    python3 ${../../files/desktop/sddm/configure-sddm-theme.py} \
+      "${plasma-desktop}/share/sddm/themes/breeze" \
+      "$out/share/sddm/themes/breeze-alphaplus"
   '';
   idleScript = pkgs.runCommand "alphaplus-sddm-idle" { } ''
     install -Dm755 ${../../files/desktop/sddm/sddm-idle.sh} "$out"
@@ -29,14 +27,8 @@ let
     install -Dm755 ${../../files/desktop/sddm/prepare-greeter-sleep.py} "$out"
     substituteInPlace "$out" \
       --replace-fail "#!/usr/bin/python3" "#!${lib.getExe pkgs.python3}" \
-      --replace-fail "/usr/bin/kscreen-doctor" "${kscreenDoctor}"
-  '';
-  suspend = pkgs.runCommand "alphaplus-suspend" { } ''
-    install -Dm755 ${../../files/desktop/sddm/suspend-maintenance.py} "$out"
-    substituteInPlace "$out" \
-      --replace-fail "#!/usr/bin/python3" "#!${lib.getExe pkgs.python3}" \
-      --replace-fail "/usr/lib/systemd/systemd-sleep" "${config.systemd.package}/lib/systemd/systemd-sleep" \
-      --replace-fail "@usb_sleep_policy@" "${lib.getExe pkgs.alphaplus-usb-sleep-policy}"
+      --replace-fail "/usr/bin/kscreen-doctor" "${kscreenDoctor}" \
+      --replace-fail "@loginctl@" "${lib.getExe' config.systemd.package "loginctl"}"
   '';
 in
 {
@@ -67,14 +59,5 @@ in
     "C /var/lib/sddm/state.conf 0644 sddm sddm - ${greeterState}"
   ];
 
-  services.logind.settings.Login = {
-    HandlePowerKey = "ignore";
-    HandlePowerKeyLongPress = "ignore";
-  };
-
-  systemd.services.systemd-suspend.serviceConfig = {
-    ExecStartPre = [ "${prepareGreeter}" ];
-    ExecStart = [ "" "${suspend}" ];
-    TimeoutStartSec = "infinity";
-  };
+  systemd.services.systemd-suspend.serviceConfig.ExecStartPre = [ "${prepareGreeter}" ];
 }

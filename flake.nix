@@ -112,7 +112,6 @@
           pkgs = import nixpkgs {
             inherit system;
             config.allowUnfree = true;
-            overlays = [ self.overlays.default ];
           };
           nixosConfig = if system == "aarch64-linux" then self.nixosConfigurations.alphaplus
             else self.nixosConfigurations.alphaplus-cross;

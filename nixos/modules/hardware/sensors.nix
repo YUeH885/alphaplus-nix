@@ -3,6 +3,7 @@
 let
   dspDir = ../../files/sensors;
   cdspDir = ../../files/cdsp;
+  mkPartitionSeedScript = import ./lib-partition-seed.nix { inherit lib pkgs; };
 
   dspAssets = pkgs.runCommand "alphaplus-dsp-assets" { } ''
     mkdir -p $out/share/qcom/sm8150/LG/alphaplus/dsp/cdsp
@@ -16,37 +17,20 @@ let
     ln -s /var/lib/alphaplus/sensors/registry $out/share/qcom/sm8150/LG/alphaplus/sensors/registry
   '';
 
-  sensorInitScript = pkgs.writeShellScript "alphaplus-init-sensor-state" ''
-    set -eu
-    state_dir="/var/lib/alphaplus/sensors"
-    reg_dir="$state_dir/registry"
-    marker="$state_dir/.sns-populated"
-    ${pkgs.coreutils}/bin/mkdir -p "$reg_dir/registry"
-
-    if [ ! -f "$marker" ]; then
-      sns_dev="/dev/disk/by-partlabel/sns"
-      if [ -e "$sns_dev" ]; then
-        mnt=$(${pkgs.coreutils}/bin/mktemp -d)
-        cleanup() {
-          ${pkgs.util-linux}/bin/umount "$mnt" 2>/dev/null || true
-          ${pkgs.coreutils}/bin/rmdir "$mnt" 2>/dev/null || true
-        }
-        trap cleanup EXIT
-        if ${pkgs.util-linux}/bin/mount -o ro,noatime "$sns_dev" "$mnt"; then
-          if [ -d "$mnt/sensors/registry" ]; then
-            ${pkgs.coreutils}/bin/cp -a "$mnt/sensors/registry/." "$reg_dir/"
-          fi
-          : > "$marker"
-        else
-          echo "warning: failed to mount $sns_dev; using SLPI default sensor registry" >&2
-        fi
-      fi
-    fi
-
-    ${pkgs.coreutils}/bin/chown -R fastrpc:fastrpc "$state_dir"
-    ${pkgs.coreutils}/bin/chmod -R u+rwX,g=rX,o-rwx "$state_dir"
-    ${pkgs.coreutils}/bin/chmod 0750 "$state_dir" "$reg_dir"
-  '';
+  sensorInitScript = mkPartitionSeedScript {
+    name = "alphaplus-init-sensor-state";
+    partLabel = "sns";
+    srcSubdir = "sensors/registry";
+    targetDir = "/var/lib/alphaplus/sensors/registry";
+    marker = "/var/lib/alphaplus/sensors/.sns-populated";
+    mkdirArgs = [ "/var/lib/alphaplus/sensors/registry/registry" ];
+    warnOnMountFail = true;
+    postHook = ''
+      ${pkgs.coreutils}/bin/chown -R fastrpc:fastrpc /var/lib/alphaplus/sensors
+      ${pkgs.coreutils}/bin/chmod -R u+rwX,g=rX,o-rwx /var/lib/alphaplus/sensors
+      ${pkgs.coreutils}/bin/chmod 0750 /var/lib/alphaplus/sensors /var/lib/alphaplus/sensors/registry
+    '';
+  };
 in
 {
   hardware.sensor.iio.enable = true;

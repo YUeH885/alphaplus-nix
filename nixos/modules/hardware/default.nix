@@ -26,6 +26,7 @@ in
     ./nfc.nix
     ./camera.nix
     ./charging.nix
+    ./power.nix
     ./usb.nix
   ];
 

@@ -2,12 +2,15 @@
 
 let
   imsd = pkgs.imsd-alphaplus;
+  mkPartitionSeedScript = import ./lib-partition-seed.nix { inherit lib pkgs; };
+  systemctl = lib.getExe' config.systemd.package "systemctl";
+
+  # ims-pdn-up creates /run/imsd.env at runtime; load it right before exec'ing imsd so
+  # systemd's Restart=on-failure retries PDN setup and daemon startup together.
   imsdStartScript = pkgs.writeShellScript "alphaplus-imsd-start" ''
     set -eu
     ${imsd}/libexec/ims-pdn-up
-    load_env_file() {
-      local file="$1"
-      [ -r "$file" ] || return 0
+    if [ -r /run/imsd.env ]; then
       while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
           ""|\#*) continue ;;
@@ -19,12 +22,11 @@ let
             esac
             ;;
         esac
-      done < "$file"
-    }
-    load_env_file /run/imsd.env
-    load_env_file /etc/imsd.env
+      done < /run/imsd.env
+    fi
     exec ${lib.getExe imsd}
   '';
+
   # imsd has no way to learn that the radio was switched on again, so its
   # lifetime follows the ModemManager state instead of a restart-poll loop.
   imsdRadioGateScript = pkgs.writeShellScript "alphaplus-imsd-radio-gate" ''
@@ -41,14 +43,15 @@ let
         [ "$next" = "$radio" ] && continue
         radio=$next
         if [ "$next" = on ]; then
-          systemctl start imsd.service
+          ${systemctl} start --no-block imsd.service
         else
-          systemctl stop imsd.service
+          ${systemctl} stop --no-block imsd.service
         fi
       done
       sleep 2
     done
   '';
+
   rprocBootScript = pkgs.writeShellScript "alphaplus-rproc-boot" ''
     for r in /sys/class/remoteproc/remoteproc*; do
       [ -f "$r/state" ] || continue
@@ -56,27 +59,18 @@ let
       echo start > "$r/state" || true
     done
   '';
-  populateTqftpReadwrite = pkgs.writeShellScript "alphaplus-tqftp-populate" ''
-    set -eu
-    rw_dir="/var/lib/tqftpserv"
-    marker="$rw_dir/.populated"
-    [ -f "$marker" ] && exit 0
-    persist_dev="/dev/disk/by-partlabel/persist"
-    [ -e "$persist_dev" ] || exit 0
-    mnt=$(${pkgs.coreutils}/bin/mktemp -d)
-    cleanup() {
-      ${pkgs.util-linux}/bin/umount "$mnt" 2>/dev/null || true
-      ${pkgs.coreutils}/bin/rmdir "$mnt" 2>/dev/null || true
-    }
-    trap cleanup EXIT
-    ${pkgs.util-linux}/bin/mount -o ro,noatime "$persist_dev" "$mnt"
-    if [ -d "$mnt/rfs/msm/mpss" ]; then
-      ${pkgs.coreutils}/bin/cp -a "$mnt/rfs/msm/mpss/." "$rw_dir/"
-      ${pkgs.coreutils}/bin/chown -R 0:0 "$rw_dir"
-      ${pkgs.coreutils}/bin/chmod -R u+rwX "$rw_dir"
-    fi
-    : > "$marker"
-  '';
+
+  populateTqftpReadwrite = mkPartitionSeedScript {
+    name = "alphaplus-tqftp-populate";
+    partLabel = "persist";
+    srcSubdir = "rfs/msm/mpss";
+    targetDir = "/var/lib/tqftpserv";
+    marker = "/var/lib/tqftpserv/.populated";
+    postHook = ''
+      ${pkgs.coreutils}/bin/chown -R 0:0 /var/lib/tqftpserv
+      ${pkgs.coreutils}/bin/chmod -R u+rwX /var/lib/tqftpserv
+    '';
+  };
 in
 {
   networking.modemmanager = {
@@ -98,7 +92,7 @@ in
     after = [ "ModemManager.service" "network.target" ];
     path = with pkgs; [
       coreutils gawk gnugrep gnused iproute2 libqmi
-      modemmanager-alphaplus nftables pipewire sudo util-linux
+      modemmanager-alphaplus nftables pipewire util-linux
     ];
     environment = {
       IMSD_PCSCF = lib.getExe' imsd "imsd-pcscf";
@@ -108,6 +102,7 @@ in
     };
     serviceConfig = {
       Type = "simple";
+      EnvironmentFile = "-/etc/imsd.env";
       ExecStart = "${imsdStartScript}";
       StateDirectory = "imsd";
       StateDirectoryMode = "0700";
@@ -124,7 +119,7 @@ in
     partOf = [ "ModemManager.service" ];
     after = [ "ModemManager.service" ];
     wantedBy = [ "multi-user.target" "ModemManager.service" ];
-    path = [ pkgs.modemmanager-alphaplus ];
+    path = with pkgs; [ coreutils gnugrep modemmanager-alphaplus ];
     environment.LC_ALL = "C";
     serviceConfig = {
       ExecStart = "${imsdRadioGateScript}";

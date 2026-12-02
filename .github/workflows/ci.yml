@@ -28,6 +28,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  check-cross:
+    name: Evaluate (x86_64 cross)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check flake and cross evaluation
+        run: |
+          nix flake check --no-build --all-systems --option extra-platforms ""
+          nix eval --raw --option extra-platforms "" \
+            ".#nixosConfigurations.alphaplus-cross.config.system.build.toplevel.drvPath" >/dev/null
+
   build:
     name: Build (aarch64)
     runs-on: ubuntu-24.04-arm

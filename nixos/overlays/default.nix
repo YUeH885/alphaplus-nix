@@ -85,7 +85,9 @@ EOF
   alphaplus-gnssd = final.callPackage ../pkgs/alphaplus-gnssd { };
   alphaplus-vss-init = final.callPackage ../pkgs/alphaplus-vss-init { };
   alphaplus-call-audio = final.callPackage ../pkgs/alphaplus-call-audio { };
-  imsd-alphaplus = final.callPackage ../pkgs/imsd { };
+  imsd-alphaplus = final.callPackage ../pkgs/imsd {
+    modemmanager = final.modemmanager-alphaplus;
+  };
   hexagonrpc = final.callPackage ../pkgs/hexagonrpc { };
   libssc = final.callPackage ../pkgs/libssc { };
   libcamera-alphaplus = final.callPackage ../pkgs/libcamera {
@@ -93,7 +95,7 @@ EOF
   };
   ffmpeg-vpu = final.callPackage ../pkgs/ffmpeg-vpu { inherit (prev) ffmpeg_7; };
   qcom-va-driver = final.callPackage ../pkgs/qcom-va-driver { };
-  pipewire-spa-alphaplus = final.callPackage ../pkgs/pipewire-bluetooth { };
+  pipewire-spa-alphaplus = final.callPackage ../pkgs/pipewire-spa-alphaplus { };
   snapshot-alphaplus = final.callPackage ../pkgs/snapshot {
     snapshot = prev.snapshot.override { libcamera = final.libcamera-alphaplus; };
   };
@@ -101,8 +103,7 @@ EOF
   alphaplus-kernel = final.callPackage ../pkgs/kernel { inherit linux-src; };
   alphaplus-uboot = final.callPackage ../pkgs/boot/uboot.nix { inherit uboot-src; };
   alphaplus-desktop-helpers = final.callPackage ../pkgs/desktop-helpers { };
-  alphaplus-kwin-keyboard = final.callPackage ../pkgs/kwin-keyboard { };
-  alphaplus-auto-brightness = final.callPackage ../pkgs/auto-brightness { };
+  alphaplus-kwin-plugin = final.callPackage ../pkgs/kwin-plugin { };
   alphaplus-flashlight = final.callPackage ../pkgs/flashlight { };
   alphaplus-bypass-charging = final.callPackage ../pkgs/bypass-charging { };
   alphaplus-nfc = final.callPackage ../pkgs/nfc { };

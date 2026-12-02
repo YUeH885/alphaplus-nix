@@ -44,17 +44,23 @@ let
         --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${pluginPath}"
     '';
   };
-  desktopOutputs = pkgs.writeText "alphaplus-kwinoutputconfig.json" (
-    lib.replaceStrings
-      [ ''"scale": 3'' ''"transform": "Normal"'' ]
-      [ ''"scale": 2'' ''"transform": "Rotated270"'' ]
-      (builtins.readFile ../../files/desktop/kwinoutputconfig.json)
-  );
-  touchShell = pkgs.runCommand "alphaplus-plasma-shell" { nativeBuildInputs = [ pkgs.buildPackages.python3 ]; } ''
-    mkdir -p root/usr/share/plasma "$out"
-    cp -r --no-preserve=mode ${pkgs.kdePackages.plasma-desktop}/share/plasma/shells root/usr/share/plasma/
-    python3 ${../../files/desktop/configure-plasma-shell.py} root
-    mv root/org.kde.plasma.desktop "$out/"
+  desktopOutputs = let
+    base = builtins.fromJSON (builtins.readFile ../../files/desktop/kwinoutputconfig.json);
+    updateSection = section:
+      if section.name == "outputs" then
+        section // {
+          data = map (out: out // { scale = 2; transform = "Rotated270"; }) section.data;
+        }
+      else
+        section;
+  in pkgs.writeText "alphaplus-kwinoutputconfig.json" (builtins.toJSON (map updateSection base));
+  touchShell = pkgs.runCommand "alphaplus-plasma-shell" {
+    nativeBuildInputs = [ pkgs.buildPackages.python3 ];
+  } ''
+    mkdir -p "$out"
+    python3 ${../../files/desktop/configure-plasma-shell.py} \
+      "${pkgs.kdePackages.plasma-desktop}/share/plasma/shells/org.kde.plasma.desktop" \
+      "$out/org.kde.plasma.desktop"
   '';
   # WrapQtAppsHook expands transitive dependencies into ~80 XDG_DATA_DIRS entries, which stalls
   # Plasma startup on ENOENT lookups; rebuild a thin shell wrapper that keeps Qt/QML search paths
@@ -63,80 +69,7 @@ let
     pkgs.runCommand "alphaplus-${baseNameOf binRelPath}-trimmed" {
       nativeBuildInputs = [ pkgs.buildPackages.python3 ];
     } ''
-      python3 - "${pkg}/${binRelPath}" "${pkgs.runtimeShell}" "$out" << 'EOF'
-      import os, shlex, sys
-
-      src, shell, dst = sys.argv[1], sys.argv[2], sys.argv[3]
-      real = os.path.realpath(src)
-      data = open(real, "rb").read().decode("latin1")
-      idx = data.find("makeCWrapper")
-      if idx == -1:
-          raise SystemExit(f"Expected makeCWrapper in {real}")
-      block = data[idx:].split("\x00")[0]
-
-      tokens = shlex.split(block.replace("\\\n", " "), comments=True)
-      if len(tokens) < 2 or tokens[0] != "makeCWrapper":
-          raise SystemExit(f"Invalid makeCWrapper header in {real}")
-      target = tokens[1]
-
-      lines = [f"#!{shell}"]
-      prefixes = {}
-      suffixes = {}
-      sets = {}
-      defaults = {}
-      i = 2
-      while i < len(tokens):
-          flag = tokens[i]
-          if flag == "--inherit-argv0":
-              i += 1
-          elif flag in ("--prefix", "--suffix"):
-              if i + 3 >= len(tokens):
-                  raise SystemExit(f"Incomplete {flag} arguments in {real}")
-              var, sep, val = tokens[i + 1], tokens[i + 2], tokens[i + 3]
-              i += 4
-              if var == "XDG_DATA_DIRS":
-                  continue
-              target_map = prefixes if flag == "--prefix" else suffixes
-              items = target_map.setdefault(var, [])
-              for entry in val.split(sep or ":"):
-                  if entry and entry not in items:
-                      items.append(entry)
-          elif flag in ("--set", "--set-default"):
-              if i + 2 >= len(tokens):
-                  raise SystemExit(f"Incomplete {flag} arguments in {real}")
-              var, val = tokens[i + 1], tokens[i + 2]
-              i += 3
-              if var == "XDG_DATA_DIRS":
-                  continue
-              if flag == "--set":
-                  sets[var] = val
-              else:
-                  defaults[var] = val
-          else:
-              raise SystemExit(f"Unsupported wrapper flag {flag} in {real}")
-
-      for var, items in prefixes.items():
-          if var == "QT_PLUGIN_PATH" and "/run/current-system/sw/lib/qt-6/plugins" not in items:
-              items.append("/run/current-system/sw/lib/qt-6/plugins")
-          elif var == "NIXPKGS_QT6_QML_IMPORT_PATH" and "/run/current-system/sw/lib/qt-6/qml" not in items:
-              items.append("/run/current-system/sw/lib/qt-6/qml")
-          joined = ":".join(items)
-          lines.append("export " + var + "=" + shlex.quote(joined) + '"''${' + var + ':+:$' + var + '}"')
-      for var, items in suffixes.items():
-          joined = ":".join(items)
-          lines.append("export " + var + '="''${' + var + ':+$' + var + ':}"' + shlex.quote(joined))
-      for var, val in sets.items():
-          lines.append("export " + var + "=" + shlex.quote(val))
-      for var, val in defaults.items():
-          lines.append('if [ -z "''${' + var + ':-}" ]; then export ' + var + "=" + shlex.quote(val) + "; fi")
-      if "NIXPKGS_QT6_QML_IMPORT_PATH" in prefixes:
-          lines.append('export QML2_IMPORT_PATH="$NIXPKGS_QT6_QML_IMPORT_PATH''${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"')
-      lines.append(f"exec {shlex.quote(target)} \"$@\"")
-
-      with open(dst, "w") as f:
-          f.write("\n".join(lines) + "\n")
-      os.chmod(dst, 0o755)
-      EOF
+      python3 ${../../files/desktop/trim-qt-wrapper.py} "${pkg}/${binRelPath}" "${pkgs.runtimeShell}" "$out"
     '';
   mkTrimmedPlasmaService = { pkg, bin, args ? "", after ? [ ], serviceConfig ? { } }: {
     overrideStrategy = "asDropin";
@@ -193,7 +126,7 @@ in
 
   environment.systemPackages = with pkgs; [
     helpers
-    alphaplus-auto-brightness
+    alphaplus-kwin-plugin
     alphaplus-flashlight
     alphaplus-nfc
     plasma-nm-alphaplus
@@ -207,22 +140,16 @@ in
     qrcaWithLibcamera
     ffmpeg-vpu
     kdePackages.plasma-browser-integration
-    kdePackages.plasma5support
     kdePackages.konsole
     kdePackages.dolphin
   ];
   systemd.tmpfiles.rules = [
     "C /home/alphaplus/.config/kwinoutputconfig.json 0644 alphaplus users - ${desktopOutputs}"
-    "C /home/alphaplus/.config/powerdevilrc 0644 alphaplus users - ${powerdevilrc}"
     "d /home/alphaplus/.local 0755 alphaplus users -"
     "d /home/alphaplus/.local/share 0755 alphaplus users -"
     "d /home/alphaplus/.local/share/plasma 0755 alphaplus users -"
     "d /home/alphaplus/.local/share/plasma/shells 0755 alphaplus users -"
     "L+ /home/alphaplus/.local/share/plasma/shells/org.kde.plasma.desktop - - - - ${touchShell}/org.kde.plasma.desktop"
-    "d /root/.config 0700 root root -"
-    "d /root/.config/systemd 0755 root root -"
-    "d /root/.config/systemd/user 0755 root root -"
-    "L+ /root/.config/systemd/user/drkonqi-coredump-launcher.socket - - - - /dev/null"
   ];
 
   environment.etc."xdg/powerdevilrc".source = powerdevilrc;
@@ -305,6 +232,8 @@ in
 
   systemd.user.paths.drkonqi-sentry-postman.enable = false;
 
+  systemd.user.sockets.drkonqi-coredump-launcher.enable = false;
+
   systemd.user.timers.drkonqi-coredump-cleanup.enable = false;
 
   systemd.user.services.alphaplus-audio-orientation = {
@@ -328,24 +257,6 @@ in
     serviceConfig = {
       Type = "simple";
       ExecStart = "${helpers}/bin/alphaplus-touchpad";
-      Restart = "on-failure";
-      RestartSec = "1s";
-    };
-  };
-
-  systemd.user.services.alphaplus-lockscreen = {
-    description = "Use portrait orientation and Plasma Keyboard on the lock screen";
-    after = [ "dbus.service" "plasma-kwin_wayland.service" ];
-    partOf = [ "graphical-session.target" ];
-    wantedBy = [ "plasma-workspace.target" ];
-    serviceConfig = {
-      Type = "simple";
-      ExecStart = "${helpers}/bin/alphaplus-lockscreen";
-      ExecStopPost = "${helpers}/bin/alphaplus-lockscreen --restore";
-      RuntimeDirectory = "alphaplus-lockscreen";
-      RuntimeDirectoryMode = "0700";
-      StateDirectory = "alphaplus-lockscreen";
-      StateDirectoryMode = "0700";
       Restart = "on-failure";
       RestartSec = "1s";
     };

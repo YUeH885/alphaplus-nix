@@ -55,9 +55,9 @@ let
       patchShebangs --host --update "$out/bin"
     '';
   });
-  libcamera-alphaplus = import ./pkgs/libcamera {
+  libcamera-alphaplus = native.libcamera-alphaplus.override {
     inherit libcamera libssc;
-    inherit (native) onnxruntime;
+    inherit (cross) buildPackages;
   };
   ffmpeg = native.ffmpeg_7.override {
     inherit (cross) stdenv buildPackages pkg-config;
@@ -130,7 +130,7 @@ packages // {
     inherit (build) installShellFiles;
   };
 
-  ffmpeg-vpu = import ./pkgs/ffmpeg-vpu { ffmpeg_7 = ffmpeg; };
+  ffmpeg-vpu = native.ffmpeg-vpu.override { ffmpeg_7 = ffmpeg; };
   qcom-va-driver = native.qcom-va-driver.override {
     inherit (cross) stdenv buildPackages meson pkg-config;
     inherit (build) ninja fetchFromGitHub;
@@ -210,17 +210,13 @@ packages // {
     inherit modemmanager-alphaplus;
   };
   imsd-alphaplus = native.imsd-alphaplus.override {
-    inherit (cross) stdenv pkg-config makeWrapper;
+    inherit (cross) stdenv buildPackages pkg-config makeWrapper;
     inherit (build) fetchgit;
+    modemmanager = modemmanager-alphaplus;
   };
   inherit modemmanager-alphaplus mobile-broadband-provider-info-alphaplus callaudiod;
-  alphaplus-kwin-keyboard = native.alphaplus-kwin-keyboard.override {
-    inherit (cross) stdenv pkg-config;
-    inherit (build) cmake ninja;
-    qtbaseHost = build.qt6.qtbase;
-  };
-  alphaplus-auto-brightness = native.alphaplus-auto-brightness.override {
-    inherit (cross) stdenv pkg-config;
+  alphaplus-kwin-plugin = native.alphaplus-kwin-plugin.override {
+    inherit (cross) stdenv buildPackages pkg-config;
     inherit (build) cmake ninja;
     qtbaseHost = build.qt6.qtbase;
   };
@@ -272,23 +268,25 @@ packages // {
   alphaplus-kernel = cross.alphaplus-kernel;
   alphaplus-uboot = cross.alphaplus-uboot;
   alphaplus-desktop-helpers = native.alphaplus-desktop-helpers.override {
-    inherit (cross) stdenv makeWrapper;
+    inherit (cross) stdenv buildPackages makeWrapper;
   };
   alphaplus-usb-sleep-policy = native.alphaplus-usb-sleep-policy.override {
     inherit (cross) stdenv buildPackages;
   };
-  alphaplus-flashlight = import ./pkgs/flashlight {
-    inherit (native) lib qt6;
-    inherit (cross) stdenv buildPackages pkg-config;
+  alphaplus-flashlight = native.alphaplus-flashlight.override {
+    inherit (cross) stdenv;
+    inherit (build) cmake ninja;
+    qtbaseHost = build.qt6.qtbase;
   };
   alphaplus-bypass-charging = native.alphaplus-bypass-charging.override {
     inherit (cross) stdenv makeWrapper;
     inherit (build) cmake ninja;
     qtbaseHost = build.qt6.qtbase;
   };
-  alphaplus-nfc = import ./pkgs/nfc {
-    inherit (native) lib qt6;
-    inherit (cross) stdenv buildPackages pkg-config;
+  alphaplus-nfc = native.alphaplus-nfc.override {
+    inherit (cross) stdenv;
+    inherit (build) cmake ninja;
+    qtbaseHost = build.qt6.qtbase;
   };
   fcitx5-osk-alphaplus = native.fcitx5-osk-alphaplus.override {
     inherit (cross) rustPlatform stdenv makeWrapper;
@@ -302,7 +300,7 @@ packages // {
   turnip-alphaplus = native.turnip-alphaplus.override {
     inherit (cross) stdenv buildPackages pkg-config;
   };
-  snapshot-alphaplus = import ./pkgs/snapshot {
+  snapshot-alphaplus = native.snapshot-alphaplus.override {
     snapshot = (native.snapshot.override {
       inherit (cross) stdenv meson pkg-config rustPlatform;
       inherit (cross.pkgsBuildTarget) rustc;
