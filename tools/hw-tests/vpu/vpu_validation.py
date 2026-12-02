@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import re
 import subprocess
 import struct
@@ -13,6 +14,27 @@ import sys
 
 
 DECODERS = {'h264': 'h264_v4l2m2m', 'hevc': 'hevc_v4l2m2m', 'vp9': 'vp9_v4l2m2m'}
+
+
+def find_iris_device(card):
+    """Locate the Iris Decoder/Encoder V4L2 node via sysfs video4linux names."""
+    expected_names = {f'qcom-iris-{card.lower()}', f'Iris {card}'}
+    sysfs_root = Path('/sys/class/video4linux')
+    if sysfs_root.is_dir():
+        for entry in sorted(sysfs_root.glob('video*')):
+            name_file = entry / 'name'
+            try:
+                name = name_file.read_text(encoding='utf-8').strip()
+            except OSError:
+                continue
+            if name in expected_names:
+                dev = f'/dev/{entry.name}'
+                try:
+                    query_iris_device(dev, card)
+                    return dev
+                except (OSError, ValueError):
+                    continue
+    raise ValueError(f'Could not find Iris {card.lower()} V4L2 device under /sys/class/video4linux')
 
 
 def query_iris_device(device, card):

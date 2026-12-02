@@ -72,7 +72,7 @@ int main(void)
 	int ret, result;
 
 	if (fd < 0) {
-		fprintf(stderr, "Run this client through alphaplus-cdsp-test\n");
+		fprintf(stderr, "Run this client through test-cdsp.sh\n");
 		return 1;
 	}
 	ret = fastrpc2(&remotectl_open_def, fd, REMOTECTL_HANDLE,

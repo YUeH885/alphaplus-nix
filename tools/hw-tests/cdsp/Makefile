@@ -1,17 +1,11 @@
-CROSS_COMPILE ?= aarch64-linux-gnu-
+CROSS_COMPILE ?= aarch64-unknown-linux-gnu-
 ifeq ($(origin CC),default)
 CC = $(CROSS_COMPILE)gcc
 endif
-HEXAGON_CC ?= clang-21
-HEXAGON_LD ?= ld.lld-21
+HEXAGON_CC ?= clang
+HEXAGON_LD ?= ld.lld
 CFLAGS += -O2 -Wall -Wextra -Werror
 LDLIBS += -lhexagonrpc
-
-ROOT ?= $(abspath ../..)
-SYSROOT ?= $(firstword $(wildcard $(ROOT)/build/debian-cross-arm64/rootfs-*))
-ifneq ($(SYSROOT),)
-CFLAGS += --sysroot=$(SYSROOT)
-endif
 
 all: client libalphaplus_cdsp_skel.so
 

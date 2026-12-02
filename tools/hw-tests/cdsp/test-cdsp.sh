@@ -11,7 +11,11 @@ if [[ ! -x "$CLIENT" ]]; then
     exit 1
 fi
 
-HEXAGONRPCD_BIN=${HEXAGONRPCD:-$(command -v hexagonrpcd || echo "/usr/libexec/hexagonrpc/hexagonrpcd")}
+HEXAGONRPCD_BIN=${HEXAGONRPCD:-$(command -v hexagonrpcd || true)}
+if [[ -z "$HEXAGONRPCD_BIN" ]]; then
+    echo "Error: hexagonrpcd not found in PATH (override with HEXAGONRPCD=...)" >&2
+    exit 1
+fi
 
 exec "$HEXAGONRPCD_BIN" \
     -f /dev/fastrpc-cdsp -d cdsp -u \

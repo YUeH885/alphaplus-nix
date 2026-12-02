@@ -10,23 +10,7 @@ import argparse
 import json
 import math
 from pathlib import Path
-import struct
 import sys
-import zipfile
-
-
-def decode_varint(data, pos):
-    """Pure-Python standard Protobuf Varint decoder."""
-    result = 0
-    shift = 0
-    while True:
-        b = data[pos]
-        pos += 1
-        result |= (b & 0x7f) << shift
-        if not (b & 0x80):
-            break
-        shift += 7
-    return result, pos
 
 
 # Golden Reference RGB Ratios from vendor calibration (D50, A)
@@ -49,142 +33,6 @@ SENSOR_TYPE_MAP = {
     'imx363': 17,
     's5k3m5': 18,
 }
-
-
-def parse_protobuf_records(data, start_pos=8):
-    pos = start_pos
-    nodes = []
-    while pos < len(data):
-        tag, new_pos = decode_varint(data, pos)
-        field_num = tag >> 3
-        wire_type = tag & 0x07
-        if wire_type == 2:
-            length, new_pos = decode_varint(data, new_pos)
-            val = data[new_pos:new_pos + length]
-            new_pos += length
-            if field_num == 5:
-                nodes.append(val)
-        elif wire_type == 0:
-            _, new_pos = decode_varint(data, new_pos)
-        elif wire_type == 1:
-            new_pos += 8
-        elif wire_type == 5:
-            new_pos += 4
-        pos = new_pos
-    return nodes
-
-
-def parse_weights_blob(blob):
-    pos = 0
-    dims = []
-    raw_bytes = None
-    while pos < len(blob):
-        tag, new_pos = decode_varint(blob, pos)
-        f = tag >> 3
-        w = tag & 0x07
-        if w == 0:
-            v, new_pos = decode_varint(blob, new_pos)
-            if f == 1:
-                dims.append(v)
-        elif w == 2:
-            l, new_pos = decode_varint(blob, new_pos)
-            v = blob[new_pos:new_pos + l]
-            new_pos += l
-            if f == 2:
-                raw_bytes = v
-        elif w in (1, 5):
-            new_pos += 8 if w == 1 else 4
-        pos = new_pos
-
-    if raw_bytes is None:
-        return dims, []
-
-    count = len(raw_bytes) // 4
-    floats = list(struct.unpack(f'<{count}f', raw_bytes[:count * 4]))
-    return dims, floats
-
-
-def parse_node(node_bytes):
-    p = 0
-    name = ''
-    op_type = 0
-    out_shape = []
-    weights = []
-    biases = []
-
-    while p < len(node_bytes):
-        tag, new_p = decode_varint(node_bytes, p)
-        f = tag >> 3
-        w = tag & 0x07
-        if w == 0:
-            v, new_p = decode_varint(node_bytes, new_p)
-            if f == 2:
-                op_type = v
-            elif f == 3:
-                out_shape.append(v)
-        elif w == 2:
-            l, new_p = decode_varint(node_bytes, new_p)
-            v = node_bytes[new_p:new_p + l]
-            new_p += l
-            if f == 1:
-                name = v.decode('ascii', errors='ignore')
-            elif f in (20, 30, 70, 71):
-                sub_p = 0
-                while sub_p < len(v):
-                    sub_tag, sub_new_p = decode_varint(v, sub_p)
-                    sub_f = sub_tag >> 3
-                    sub_w = sub_tag & 0x07
-                    if sub_w == 2:
-                        sub_l, sub_new_p = decode_varint(v, sub_new_p)
-                        sub_v = v[sub_new_p:sub_new_p + sub_l]
-                        sub_new_p += sub_l
-                        if sub_f in (1, 70):
-                            dims, arr = parse_weights_blob(sub_v)
-                            if len(arr) > 0:
-                                weights.append((dims, arr))
-                        elif sub_f in (2, 71):
-                            dims, arr = parse_weights_blob(sub_v)
-                            if len(arr) > 0:
-                                biases.append((dims, arr))
-                        elif sub_f == 20:
-                            c_p = 0
-                            while c_p < len(sub_v):
-                                c_tag, c_new_p = decode_varint(sub_v, c_p)
-                                c_f = c_tag >> 3
-                                c_w = c_tag & 0x07
-                                if c_w == 2:
-                                    c_l, c_new_p = decode_varint(sub_v, c_new_p)
-                                    c_v = sub_v[c_new_p:c_new_p + c_l]
-                                    c_new_p += c_l
-                                    if c_f == 1:
-                                        dims, arr = parse_weights_blob(c_v)
-                                        if len(arr) > 0:
-                                            weights.append((dims, arr))
-                                    elif c_f == 2:
-                                        dims, arr = parse_weights_blob(c_v)
-                                        if len(arr) > 0:
-                                            biases.append((dims, arr))
-                                elif c_w == 0:
-                                    _, c_new_p = decode_varint(sub_v, c_new_p)
-                                elif c_w in (1, 5):
-                                    c_new_p += 8 if c_w == 1 else 4
-                                c_p = c_new_p
-                    elif sub_w == 0:
-                        _, sub_new_p = decode_varint(v, sub_new_p)
-                    elif sub_w in (1, 5):
-                        sub_new_p += 8 if sub_w == 1 else 4
-                    sub_p = sub_new_p
-        elif w in (1, 5):
-            new_p += 8 if w == 1 else 4
-        p = new_p
-
-    return {
-        'name': name,
-        'op_type': op_type,
-        'out_shape': out_shape,
-        'weights': weights,
-        'biases': biases,
-    }
 
 
 def relu(x):
@@ -248,178 +96,12 @@ def golden_to_cal_rb_ratio(r_ratio, b_ratio, golden_points, calib_points):
     return scale_r, scale_b
 
 
-CAMERA_MODELS = Path(__file__).resolve().parents[1] / "nixos/files/camera"
+CAMERA_MODELS = Path(__file__).resolve().parents[3] / "nixos/files/camera"
 SCENE_MODELS = {
-    "imx363": "wb_graph_imx363.dlc",
-    "imx351": "wb_graph_imx351w.dlc",
-    "s5k3m5": "wb_graph_s5k3m5t.dlc",
+    "imx363": "wb_graph_imx363.onnx",
+    "imx351": "wb_graph_imx351w.onnx",
+    "s5k3m5": "wb_graph_s5k3m5t.onnx",
 }
-
-
-class FastSceneModel:
-    """Pre-loaded model weights for fast inference."""
-
-    def __init__(self, dlc_path):
-        with zipfile.ZipFile(dlc_path, 'r') as zf:
-            data = zf.read('model')
-        raw_nodes = parse_protobuf_records(data)
-        nodes = [parse_node(nb) for nb in raw_nodes]
-
-        self.conv1_w = nodes[2]['weights'][0][1]
-        self.conv1_b = nodes[2]['biases'][0][1]
-        self.conv2_w = nodes[5]['weights'][0][1]
-        self.conv2_b = nodes[5]['biases'][0][1]
-        self.conv3_w = nodes[8]['weights'][0][1]
-        self.conv3_b = nodes[8]['biases'][0][1]
-
-        self.fc1_w = nodes[14]['weights'][0][1]
-        self.fc1_b = nodes[14]['biases'][0][1]
-        self.fc2_w = nodes[16]['weights'][0][1]
-        self.fc2_b = nodes[16]['biases'][0][1]
-        self.fc3_w = nodes[17]['weights'][0][1]
-        self.fc3_b = nodes[17]['biases'][0][1]
-
-    def predict(self, input_3072x3):
-        """Run forward inference."""
-        # Conv1: 48x64x3 -> 48x64x8 -> MaxPool 24x32x8
-        c1 = [0.0] * (48 * 64 * 8)
-        for oc in range(8):
-            b = self.conv1_b[oc]
-            for h in range(48):
-                for w in range(64):
-                    val = b
-                    for kh in range(3):
-                        ih = h - 1 + kh
-                        if 0 <= ih < 48:
-                            for kw in range(3):
-                                iw = w - 1 + kw
-                                if 0 <= iw < 64:
-                                    w_base = ((kh * 3 + kw) * 3) * 8 + oc
-                                    in_base = (ih * 64 + iw) * 3
-                                    val += input_3072x3[in_base] * self.conv1_w[w_base]
-                                    val += input_3072x3[in_base + 1] * self.conv1_w[w_base + 8]
-                                    val += input_3072x3[in_base + 2] * self.conv1_w[w_base + 16]
-                    if val > 0:
-                        c1[(h * 64 + w) * 8 + oc] = val
-
-        # MaxPool1: 48x64x8 -> 24x32x8
-        mp1 = [0.0] * (24 * 32 * 8)
-        for c in range(8):
-            for h in range(24):
-                for w in range(32):
-                    h2 = h * 2
-                    w2 = w * 2
-                    mp1[(h * 32 + w) * 8 + c] = max(
-                        c1[(h2 * 64 + w2) * 8 + c],
-                        c1[(h2 * 64 + w2 + 1) * 8 + c],
-                        c1[((h2 + 1) * 64 + w2) * 8 + c],
-                        c1[((h2 + 1) * 64 + w2 + 1) * 8 + c]
-                    )
-
-        # Conv2: 24x32x8 -> 24x32x16 -> MaxPool 12x16x16
-        c2 = [0.0] * (24 * 32 * 16)
-        for oc in range(16):
-            b = self.conv2_b[oc]
-            for h in range(24):
-                for w in range(32):
-                    val = b
-                    for kh in range(3):
-                        ih = h - 1 + kh
-                        if 0 <= ih < 24:
-                            for kw in range(3):
-                                iw = w - 1 + kw
-                                if 0 <= iw < 32:
-                                    in_base = (ih * 32 + iw) * 8
-                                    w_base = ((kh * 3 + kw) * 8) * 16 + oc
-                                    for ic in range(8):
-                                        val += mp1[in_base + ic] * self.conv2_w[w_base + ic * 16]
-                    if val > 0:
-                        c2[(h * 32 + w) * 16 + oc] = val
-
-        # MaxPool2: 24x32x16 -> 12x16x16
-        mp2 = [0.0] * (12 * 16 * 16)
-        for c in range(16):
-            for h in range(12):
-                for w in range(16):
-                    h2 = h * 2
-                    w2 = w * 2
-                    mp2[(h * 16 + w) * 16 + c] = max(
-                        c2[(h2 * 32 + w2) * 16 + c],
-                        c2[(h2 * 32 + w2 + 1) * 16 + c],
-                        c2[((h2 + 1) * 32 + w2) * 16 + c],
-                        c2[((h2 + 1) * 32 + w2 + 1) * 16 + c]
-                    )
-
-        # Conv3: 12x16x16 -> 12x16x32 -> MaxPool 6x8x32
-        c3 = [0.0] * (12 * 16 * 32)
-        for oc in range(32):
-            b = self.conv3_b[oc]
-            for h in range(12):
-                for w in range(16):
-                    val = b
-                    for kh in range(3):
-                        ih = h - 1 + kh
-                        if 0 <= ih < 12:
-                            for kw in range(3):
-                                iw = w - 1 + kw
-                                if 0 <= iw < 16:
-                                    in_base = (ih * 16 + iw) * 16
-                                    w_base = ((kh * 3 + kw) * 16) * 32 + oc
-                                    for ic in range(16):
-                                        val += mp2[in_base + ic] * self.conv3_w[w_base + ic * 32]
-                    if val > 0:
-                        c3[(h * 16 + w) * 32 + oc] = val
-
-        # MaxPool3: 12x16x32 -> 6x8x32
-        mp3 = [0.0] * (6 * 8 * 32)
-        for c in range(32):
-            for h in range(6):
-                for w in range(8):
-                    h2 = h * 2
-                    w2 = w * 2
-                    mp3[(h * 8 + w) * 32 + c] = max(
-                        c3[(h2 * 16 + w2) * 32 + c],
-                        c3[(h2 * 16 + w2 + 1) * 32 + c],
-                        c3[((h2 + 1) * 16 + w2) * 32 + c],
-                        c3[((h2 + 1) * 16 + w2 + 1) * 32 + c]
-                    )
-
-        # Global AvgPool: 6x8x32 -> 32
-        gap = [0.0] * 32
-        for c in range(32):
-            s = 0.0
-            for idx in range(48):
-                s += mp3[idx * 32 + c]
-            gap[c] = max(0.0, s / 48.0)
-
-        # FC1: 32 -> 32 + ReLU
-        fc1 = [0.0] * 32
-        for o in range(32):
-            v = self.fc1_b[o]
-            w_row = o * 32
-            for i in range(32):
-                v += gap[i] * self.fc1_w[w_row + i]
-            fc1[o] = max(0.0, v)
-
-        # FC2: 32 -> 32
-        fc2 = [0.0] * 32
-        for o in range(32):
-            v = self.fc2_b[o]
-            w_row = o * 32
-            for i in range(32):
-                v += fc1[i] * self.fc2_w[w_row + i]
-            fc2[o] = v
-
-        # FC3: 32 -> 4 + ReLU + Softmax
-        fc3 = [0.0] * 4
-        for o in range(4):
-            v = self.fc3_b[o]
-            w_row = o * 32
-            for i in range(32):
-                v += fc2[i] * self.fc3_w[w_row + i]
-            fc3[o] = max(0.0, v)
-
-        return softmax(fc3)
 
 
 class OnnxSceneModel:
@@ -562,17 +244,16 @@ def preprocess_bg_stats(bg_stats_3072_quads, sensor_name, for_fc4=False):
 
 
 def load_fc4_tuning(json_path=None):
-    """Load extracted FC4 tuning parameters."""
-    if json_path and Path(json_path).is_file():
-        p = Path(json_path)
-    else:
-        candidates = [
-            CAMERA_MODELS / "fc4_tuning_tables.json",
-        ]
-        p = next((c for c in candidates if c.is_file()), None)
-        if not p:
-            raise FileNotFoundError("fc4_tuning_tables.json not found in search paths")
-    with open(p, 'r') as f:
+    """Load FC4 tuning parameters from an explicit JSON file."""
+    if not json_path:
+        raise FileNotFoundError(
+            "FC4 tuning JSON path required (--tuning-json); compiled runtime tables live in "
+            "nixos/pkgs/libcamera/pipeline-qcom/fc4_tuning_tables.h"
+        )
+    p = Path(json_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"FC4 tuning JSON not found: {p}")
+    with open(p, 'r', encoding='utf-8') as f:
         return json.load(f)
 
 
@@ -1080,7 +761,9 @@ class FC4Corrector:
 def main():
     parser = argparse.ArgumentParser(description="Qualcomm Spectra 380 IQM Preprocessing and FC4 Inference Engine")
     parser.add_argument("--model", type=Path,
-                        help="Override the FC4 ONNX model or the scene classifier DLC for the selected mode")
+                        help="Override the FC4 or scene classifier ONNX model for the selected mode")
+    parser.add_argument("--tuning-json", type=Path,
+                        help="Path to extracted FC4 tuning tables JSON for --fc4 post-processing")
     parser.add_argument("--sensor", choices=["imx363", "imx351", "s5k3m5"], default="imx363",
                         help="Sensor calibration profile")
     mode = parser.add_mutually_exclusive_group()
@@ -1095,7 +778,7 @@ def main():
         fc4_model = FC4AwbModel(args.model)
         print(f"FC4 Model active: backend={fc4_model.backend}, provider={fc4_model.provider}, path={fc4_model.active_model_path}")
 
-        corrector = FC4Corrector()
+        corrector = FC4Corrector(args.tuning_json)
         state_mgr = IQMStateManager(args.sensor)
 
         sample_grid = [(128, 128, 128, 128)] * 3072
@@ -1132,13 +815,13 @@ def main():
 
     if args.test:
         model_path = args.model or CAMERA_MODELS / SCENE_MODELS[args.sensor]
-        if model_path.suffix != ".dlc":
-            parser.error("--test requires a DLC scene classifier")
+        if model_path.suffix != ".onnx":
+            parser.error("--test requires an ONNX scene classifier")
         if not model_path.is_file():
-            raise FileNotFoundError(f"DLC model not found: {model_path}")
+            raise FileNotFoundError(f"ONNX model not found: {model_path}")
 
         print(f"Loading model: {model_path} (sensor profile: {args.sensor})")
-        model = FastSceneModel(model_path)
+        model = OnnxSceneModel(model_path)
 
         sample_grid = [(128, 128, 128, 128)] * 3072
         preprocessed = preprocess_bg_stats(sample_grid, args.sensor)

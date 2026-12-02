@@ -6,8 +6,9 @@ import json
 from pathlib import Path
 import subprocess
 
-from vpu_validation import (DECODERS, compare_frames, probe_input, query_iris_device, raw_format,
-                            run, sha256, validate_device, validate_element)
+from vpu_validation import (DECODERS, compare_frames, find_iris_device, probe_input,
+                            query_iris_device, raw_format, run, sha256, validate_device,
+                            validate_element)
 
 
 def compact_planar_frames(source, output, width, height, frames, bits):
@@ -67,8 +68,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path)
     parser.add_argument('output', type=Path, help='new directory for output, logs and report')
-    parser.add_argument('--device', default='/dev/video0',
-                        help='required streaming Iris decoder node')
+    parser.add_argument('--device', default=None,
+                        help='required streaming Iris decoder node (auto-detected via sysfs if omitted)')
     parser.add_argument('--backend', choices=('ffmpeg', 'ffmpeg-drm', 'gstreamer'), default='ffmpeg')
     parser.add_argument('--dmabuf-helper', type=Path,
                         default=Path(__file__).with_name('test-vpu-dmabuf'),
@@ -84,6 +85,9 @@ def main():
     report = {'status': 'failed', 'device': args.device}
     created_output = False
     try:
+        if args.device is None:
+            args.device = find_iris_device('Decoder')
+            report['device'] = args.device
         stream, expected_size = probe_input(args.input.resolve(), args.timeout)
         if args.frames is not None and args.frames != int(stream['nb_read_frames']):
             raise ValueError(f"Input frame count is {stream['nb_read_frames']}, expected {args.frames}")

@@ -12,8 +12,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from vpu_validation import (compare_frames, probe_input, query_iris_device, run, sha256,
-                            validate_element)
+from vpu_validation import (compare_frames, find_iris_device, probe_input, query_iris_device,
+                            run, sha256, validate_element)
 
 
 def validate_stream(stream, frames, codec, width, height, fps, gop):
@@ -96,7 +96,8 @@ def main():
     parser.add_argument('--gop', type=int, default=30)
     parser.add_argument('--profile', help='GStreamer codec profile, e.g. high or main')
     parser.add_argument('--level', help='explicit codec level, e.g. 3.1')
-    parser.add_argument('--device', default='/dev/video1')
+    parser.add_argument('--device', default=None,
+                        help='Iris encoder node (auto-detected via sysfs if omitted)')
     parser.add_argument('--timeout', type=int, default=120)
     parser.add_argument('--min-psnr', type=float, default=30)
     args = parser.parse_args()
@@ -113,6 +114,9 @@ def main():
     report = {'status': 'failed', 'parameters': vars(args) | {'output': str(args.output)}}
     created_output = False
     try:
+        if args.device is None:
+            args.device = find_iris_device('Encoder')
+            report['parameters']['device'] = args.device
         report['hardware'] = query_iris_device(args.device, 'Encoder')
         minimum_b, maximum_b = query_b_frame_limit(args.device)
         report['b_frame_limits'] = [minimum_b, maximum_b]

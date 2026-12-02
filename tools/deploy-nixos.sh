@@ -3,6 +3,31 @@ set -Eeuo pipefail
 export LC_ALL=C
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+usage() {
+	cat <<EOF
+Usage: ${0##*/} [TARGET] [FLAKE_TARGET]
+
+Build the NixOS configuration locally and deploy it over SSH via nixos-rebuild switch.
+
+Arguments:
+  TARGET        SSH target host or user@host (default: \$SSH_TARGET or root@alphaplus)
+  FLAKE_TARGET  Flake output name (default: \$FLAKE_TARGET, alphaplus-cross on x86_64, alphaplus on aarch64)
+
+Environment:
+  SUBSTITUTER         Store URI to seed before building (default: ssh-ng://TARGET; set empty to skip)
+  SEED_NO_CHECK_SIGS  Set to 1 to pass --no-check-sigs during store seeding
+  NIX_BUILDERS        Override Nix remote builders (default: empty)
+EOF
+}
+
+case "${1:-}" in
+	-h|--help)
+		usage
+		exit 0
+		;;
+esac
+
 TARGET=${1:-${SSH_TARGET:-alphaplus}}
 if [[ "$TARGET" != *@* ]]; then
 	TARGET="root@$TARGET"

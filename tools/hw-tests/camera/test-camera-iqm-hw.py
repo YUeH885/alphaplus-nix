@@ -197,7 +197,7 @@ def read_sysfs_rpm(device_path):
 
 def test_sensor_iqm(cm, sensor_key, model_filename, sensor_calib_name, model_dir,
                     target_frames=24, test_wp_r=None, test_wp_b=None, test_lux=250.0,
-                    sample_dir=None):
+                    sample_dir=None, tuning_json=None):
     print(f"\n========================================================")
     print(f"Testing {sensor_key.upper()} with FC4 Neural Network Model: {model_filename}")
     if test_wp_r is not None and test_wp_b is not None:
@@ -216,7 +216,7 @@ def test_sensor_iqm(cm, sensor_key, model_filename, sensor_calib_name, model_dir
             raise RuntimeError(f"Model load took too long: {t_load:.2f} ms")
 
         # Initialize FC4 Corrector & State Manager
-        corrector = FC4Corrector()
+        corrector = FC4Corrector(tuning_json)
         state_mgr = IQMStateManager(sensor_calib_name)
         assert state_mgr.state == 5, f"Initial state must be 5, got {state_mgr.state}"
 
@@ -581,6 +581,8 @@ def main():
                         help="Path to directory containing models (default: /etc/camera/iqm)")
     parser.add_argument("--fc4-model", type=str, default="fc4_awb.onnx",
                         help="Model filename under --model-dir (default: fc4_awb.onnx)")
+    parser.add_argument("--tuning-json", type=Path, default=None,
+                        help="Path to FC4 tuning tables JSON (required for non---native mode)")
     parser.add_argument("--native", action="store_true",
                         help="Require C++ FC4 inference and Source 11 fusion on a suitable scene")
     parser.add_argument("--sensor", choices=[sensor for sensor, _, _ in REAR_SENSORS],
@@ -626,7 +628,8 @@ def main():
         res = test_sensor_iqm(cm, sensor_key, args.fc4_model, calib_key, args.model_dir, frames,
                               test_wp_r=args.test_white_point_r,
                               test_wp_b=args.test_white_point_b,
-                              test_lux=args.test_lux, sample_dir=args.sample_dir)
+                              test_lux=args.test_lux, sample_dir=args.sample_dir,
+                              tuning_json=args.tuning_json)
         results.append(res)
 
     # Post-validation Runtime PM Verification

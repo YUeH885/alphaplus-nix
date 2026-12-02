@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -228,6 +229,8 @@ def _compress_nar_one(meta: PathMeta, nar_dir: Path, store_uri: str | None) -> t
         tmp_path.unlink(missing_ok=True)
         zstd_proc.kill()
         dump_proc.kill()
+        zstd_proc.wait()
+        dump_proc.wait()
         raise
     finally:
         zstd_proc.stdout.close()
@@ -332,14 +335,33 @@ def _aws_env() -> dict[str, str]:
     return env
 
 
-def _run_aws(args: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["aws", *args],
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+def _run_aws(
+    args: list[str],
+    *,
+    env: dict[str, str],
+    retries: int = 3,
+) -> subprocess.CompletedProcess[str]:
+    delay = 1.0
+    proc: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(1, retries + 1):
+        proc = subprocess.run(
+            ["aws", *args],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0 or attempt == retries:
+            return proc
+        err = proc.stderr.lower()
+        if any(tok in err for tok in ("429", "500", "502", "503", "504", "slowdown", "throttl", "timeout", "connection")):
+            log(f"Retrying aws {args[0]} {args[1] if len(args) > 1 else ''} after transient error (attempt {attempt}/{retries})")
+            time.sleep(delay)
+            delay *= 2.0
+            continue
+        return proc
+    assert proc is not None
+    return proc
 
 
 def list_r2_keys(endpoint: str, bucket: str) -> set[str]:
@@ -385,19 +407,29 @@ def parse_narinfo(text: str) -> tuple[str | None, list[str]]:
 
 def fetch_narinfo(endpoint: str, bucket: str, public_url: str | None, key: str) -> str | None:
     if public_url:
-        req = urllib.request.Request(
-            f"{public_url.rstrip('/')}/{key}",
-            headers={"User-Agent": "alphaplus-r2-cache/1.0"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            if exc.code in (403, 404):
-                return None
-            log(f"Warning: HTTP {exc.code} fetching {key} from public URL, falling back to S3 API")
-        except urllib.error.URLError as exc:
-            log(f"Warning: HTTP error fetching {key} ({exc.reason}), falling back to S3 API")
+        url = f"{public_url.rstrip('/')}/{key}"
+        delay = 0.5
+        for attempt in range(1, 4):
+            req = urllib.request.Request(url, headers={"User-Agent": "alphaplus-r2-cache/1.0"})
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return resp.read().decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as exc:
+                if exc.code in (403, 404):
+                    return None
+                if exc.code in (429, 500, 502, 503, 504) and attempt < 3:
+                    time.sleep(delay)
+                    delay *= 2.0
+                    continue
+                log(f"Warning: HTTP {exc.code} fetching {key} from public URL, falling back to S3 API")
+                break
+            except urllib.error.URLError as exc:
+                if attempt < 3:
+                    time.sleep(delay)
+                    delay *= 2.0
+                    continue
+                log(f"Warning: HTTP error fetching {key} ({exc.reason}), falling back to S3 API")
+                break
 
     env = _aws_env()
     proc = _run_aws(["s3", "cp", "--endpoint-url", endpoint, f"s3://{bucket}/{key}", "-"], env=env)
