@@ -18,10 +18,9 @@ sensor ancillary entities.
  6 files changed, 163 insertions(+), 7 deletions(-)
 
 diff --git a/include/libcamera/internal/camera_lens.h b/include/libcamera/internal/camera_lens.h
-index f347c5e..43f8e05 100644
 --- a/include/libcamera/internal/camera_lens.h
 +++ b/include/libcamera/internal/camera_lens.h
-@@ -27,7 +27,10 @@ public:
+@@ -27,7 +27,10 @@
  	~CameraLens();
  
  	int init();
@@ -33,10 +32,9 @@ index f347c5e..43f8e05 100644
  	const std::string &model() const { return model_; }
  
 diff --git a/include/libcamera/internal/camera_sensor.h b/include/libcamera/internal/camera_sensor.h
-index e6b72d2..cfb4d75 100644
 --- a/include/libcamera/internal/camera_sensor.h
 +++ b/include/libcamera/internal/camera_sensor.h
-@@ -48,6 +48,7 @@ public:
+@@ -48,6 +48,7 @@
  	virtual V4L2Subdevice *device() = 0;
  
  	virtual CameraLens *focusLens() = 0;
@@ -45,10 +43,9 @@ index e6b72d2..cfb4d75 100644
  	virtual const std::vector<unsigned int> &mbusCodes() const = 0;
  	virtual std::vector<Size> sizes(unsigned int mbusCode) const = 0;
 diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
-index 9457d62..72e1f02 100644
 --- a/src/ipa/libipa/camera_sensor_helper.cpp
 +++ b/src/ipa/libipa/camera_sensor_helper.cpp
-@@ -617,6 +617,39 @@ public:
+@@ -617,6 +617,39 @@
  };
  REGISTER_CAMERA_SENSOR_HELPER("imx335", CameraSensorHelperImx335)
  
@@ -88,7 +85,7 @@ index 9457d62..72e1f02 100644
  class CameraSensorHelperImx415 : public CameraSensorHelper
  {
  public:
-@@ -827,6 +860,18 @@ public:
+@@ -827,6 +860,18 @@
  };
  REGISTER_CAMERA_SENSOR_HELPER("ov13858", CameraSensorHelperOv13858)
  
@@ -108,14 +105,12 @@ index 9457d62..72e1f02 100644
  {
  public:
 diff --git a/src/libcamera/camera_lens.cpp b/src/libcamera/camera_lens.cpp
-index ccc2a6a..7c1d273 100644
 --- a/src/libcamera/camera_lens.cpp
 +++ b/src/libcamera/camera_lens.cpp
-@@ -76,6 +76,25 @@ int CameraLens::init()
- 	return 0;
+@@ -77,6 +77,25 @@
  }
  
-+/**
+ /**
 + * \brief Open an initialized lens for focus control
 + * \return 0 on success or a negative error code otherwise
 + */
@@ -134,10 +129,11 @@ index ccc2a6a..7c1d273 100644
 +	subdev_->close();
 +}
 +
- /**
++/**
   * \brief This function sets the focal point of the lens to a specific position.
   * \param[in] position The focal point of the lens
-@@ -95,6 +114,21 @@ int CameraLens::setFocusPosition(int32_t position)
+  *
+@@ -95,6 +114,21 @@
  	return 0;
  }
  
@@ -160,10 +156,9 @@ index ccc2a6a..7c1d273 100644
  {
  	int ret = 0;
 diff --git a/src/libcamera/sensor/camera_sensor_legacy.cpp b/src/libcamera/sensor/camera_sensor_legacy.cpp
-index 6a68382..1fe3a55 100644
 --- a/src/libcamera/sensor/camera_sensor_legacy.cpp
 +++ b/src/libcamera/sensor/camera_sensor_legacy.cpp
-@@ -68,6 +68,7 @@ public:
+@@ -68,6 +68,7 @@
  	V4L2Subdevice *device() override { return subdev_.get(); }
  
  	CameraLens *focusLens() override { return focusLens_.get(); }
@@ -171,7 +166,7 @@ index 6a68382..1fe3a55 100644
  
  	const std::vector<unsigned int> &mbusCodes() const override { return mbusCodes_; }
  	std::vector<Size> sizes(unsigned int mbusCode) const override;
-@@ -140,6 +141,7 @@ private:
+@@ -140,6 +141,7 @@
  	ControlList properties_;
  
  	std::unique_ptr<CameraLens> focusLens_;
@@ -179,7 +174,7 @@ index 6a68382..1fe3a55 100644
  };
  
  /**
-@@ -656,15 +658,36 @@ int CameraSensorLegacy::discoverAncillaryDevices()
+@@ -656,15 +658,32 @@
  
  	for (MediaEntity *ancillary : entity_->ancillaryEntities()) {
  		switch (ancillary->function()) {
@@ -206,12 +201,8 @@ index 6a68382..1fe3a55 100644
 +				}
 +				if (controls.count(V4L2_CID_IMAGE_STABILIZATION) && !ois_) {
 +					ois_ = std::make_unique<V4L2Subdevice>(ancillary);
-+					if (ois_->open() == 0) {
-+						LOG(CameraSensor, Info)
-+							<< "Discovered OIS lens " << ancillary->name();
-+					} else {
-+						ois_.reset();
-+					}
++					LOG(CameraSensor, Info)
++						<< "Discovered OIS lens " << ancillary->name();
 +					break;
 +				}
  			}
@@ -224,10 +215,9 @@ index 6a68382..1fe3a55 100644
  		default:
  			LOG(CameraSensor, Warning)
 diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
-index 2804315..23f5611 100644
 --- a/src/libcamera/sensor/camera_sensor_properties.cpp
 +++ b/src/libcamera/sensor/camera_sensor_properties.cpp
-@@ -261,6 +261,28 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+@@ -261,6 +261,28 @@
  			.testPatternModes = {},
  			.sensorDelays = { },
  		} },
@@ -256,7 +246,7 @@ index 2804315..23f5611 100644
  		{ "imx415", {
  			.unitCellSize = { 1450, 1450 },
  			.testPatternModes = {},
-@@ -271,6 +293,17 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+@@ -271,6 +293,17 @@
  				.hblankDelay = 2
  			},
  		} },
@@ -274,7 +264,7 @@ index 2804315..23f5611 100644
  		{ "imx462", {
  			.unitCellSize = { 2900, 2900 },
  			.testPatternModes = {},
-@@ -503,6 +536,23 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+@@ -503,6 +536,23 @@
  			},
  			.sensorDelays = { },
  		} },

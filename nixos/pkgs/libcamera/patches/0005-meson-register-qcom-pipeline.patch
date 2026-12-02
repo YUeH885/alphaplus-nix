@@ -1,0 +1,27 @@
+From: yuzu <yuzu23234@gmail.com>
+Subject: [PATCH] meson: register qcom pipeline handler option
+
+diff --git a/meson.build b/meson.build
+index d8e78ed..fd52b19 100644
+--- a/meson.build
++++ b/meson.build
+@@ -218,6 +218,7 @@ pipelines_support = {
+     'imx8-isi':     arch_arm,
+     'ipu3':         arch_x86,
+     'mali-c55':     arch_arm,
++    'qcom':         arch_arm,
+     'rkisp1':       arch_arm,
+     'rpi/pisp':     arch_arm,
+     'rpi/vc4':      arch_arm,
+diff --git a/meson_options.txt b/meson_options.txt
+index 20baacc..52b17aa 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -81,6 +81,7 @@ option('pipelines',
+             'imx8-isi',
+             'ipu3',
+             'mali-c55',
++            'qcom',
+             'rkisp1',
+             'rpi/pisp',
+             'rpi/vc4',
