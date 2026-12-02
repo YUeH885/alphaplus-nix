@@ -12,8 +12,8 @@ PlasmoidItem {
     id: root
 
     readonly property string brightnessIcon: brightness.active
-        ? "alphaplus-auto-brightness-active-symbolic"
-        : "alphaplus-auto-brightness-inactive-symbolic"
+        ? "alphaplus-auto-brightness-on"
+        : "alphaplus-auto-brightness-off"
     readonly property string label: !brightness.available ? i18n("Automatic brightness unavailable")
         : brightness.active ? i18n("Disable automatic brightness") : i18n("Enable automatic brightness")
 

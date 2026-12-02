@@ -11,7 +11,9 @@ import "backend" as Backend
 PlasmoidItem {
     id: root
 
-    readonly property string bypassIcon: bypass.active ? "battery-full-charged-symbolic" : "battery-full-charging-symbolic"
+    readonly property string bypassIcon: bypass.active
+        ? "alphaplus-bypass-charging-on"
+        : "alphaplus-bypass-charging-off"
     readonly property string label: !bypass.available ? i18n("Bypass charging unavailable")
         : bypass.active ? i18n("Disable bypass charging") : i18n("Enable bypass charging")
 

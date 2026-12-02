@@ -13,8 +13,8 @@ PlasmoidItem {
     id: root
 
     readonly property string nfcIcon: nfc.powered
-        ? "alphaplus-nfc-active-symbolic"
-        : "alphaplus-nfc-disabled-symbolic"
+        ? "alphaplus-nfc-on"
+        : "alphaplus-nfc-off"
 
     readonly property string statusText: {
         if (!nfc.available)

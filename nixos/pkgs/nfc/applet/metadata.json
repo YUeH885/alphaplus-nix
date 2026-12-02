@@ -4,7 +4,7 @@
         "Category": "Utilities",
         "Description": "Toggle NFC and inspect or write NDEF tags",
         "EnabledByDefault": true,
-        "Icon": "alphaplus-nfc-disabled-symbolic",
+        "Icon": "alphaplus-nfc-off",
         "Id": "org.alphaplus.nfc",
         "License": "GPL-2.0+",
         "Name": "NFC",

@@ -4,7 +4,7 @@
         "Category": "Utilities",
         "Description": "Toggle direct AC bypass charging",
         "EnabledByDefault": true,
-        "Icon": "battery-full-charged-symbolic",
+        "Icon": "alphaplus-bypass-charging-off",
         "Id": "org.alphaplus.bypasscharging",
         "License": "GPL-2.0+",
         "Name": "Bypass Charging",

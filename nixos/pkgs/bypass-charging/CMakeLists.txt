@@ -19,6 +19,7 @@ target_link_libraries(bypasschargingplugin PRIVATE Qt6::DBus Qt6::Qml KF6::AuthC
 set(applet_dir share/plasma/plasmoids/org.alphaplus.bypasscharging)
 install(DIRECTORY applet/ DESTINATION "${applet_dir}")
 install(TARGETS bypasschargingplugin DESTINATION "${applet_dir}/contents/ui/backend")
+install(DIRECTORY icons/ DESTINATION share/icons/hicolor/scalable/status)
 
 set(activation org.kde.powerdevil.chargethresholdhelper.service)
 configure_file("${activation}.in" "${activation}" @ONLY)
