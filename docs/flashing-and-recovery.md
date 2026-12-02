@@ -10,7 +10,7 @@
 | `dtbo_a` | 原厂 DTBO | 保留原厂不动；`boot.img` 内置对应 [base.dtb](../nixos/pkgs/boot/base.dtb) |
 | `product_a` | ext4 / 2 GiB | 挂载为 `/boot`，保存内核、initrd、DTB 与 `/extlinux/extlinux.conf` |
 | `userdata` | Android `/data` / 剩余空间 | 保留原起始扇区，从尾部划出 NixOS 所需空间 |
-| `linux` | F2FS / 64 GiB | 从 `userdata` 尾部划出，挂载为 `/`，启用 `zstd` 全文件压缩、atgc、gc_merge 与 lazytime |
+| `linux` | F2FS / 64 GiB | 从 `userdata` 尾部划出，挂载为 `/`，启用 `zstd` 全文件压缩、`compress_chksum`、`data_flush`、`fsync_mode=strict`、`atgc`、`gc_merge`、`lazytime`、`checkpoint_merge` 与 `errors=remount-ro` |
 
 系统启动后由 `qbootctl.service` 调用 `qbootctl -m` 标记当前槽位启动成功。
 

@@ -16,7 +16,7 @@ LG G8 ThinQ（`LM-G820N`，Qualcomm SM8150 / `alphaplus` 韩版）的 NixOS Flak
 | 相机 | 可用 | 4 颗 RGB（3A/PDAF/ToF-AF/OIS/FD501/FC4）+ 前置 ToF 深度相机 | [camera.md](docs/components/camera.md) |
 | CDSP | 部分 | `remoteproc_cdsp` + `hexagonrpcd` 基础计算通路可用；缺 HVX/NN 运行时与安全计算域 | [cdsp.md](docs/components/cdsp.md) |
 | VPU | 可用 | Iris 1.xx 4K 解码/编码、LLCC、动态 DDR 带宽缩放、8-bit UBWC 与 VA-API（`qcom-va-driver`，含 Vulkan VPP 与单上下文 DRC）；缺 CDSP VPP、10-bit UBWC EGL 导入与安全视频/8K | [vpu.md](docs/components/vpu.md) |
-| 辅助外设 | 部分 | PM8941 RTC、PN547 NFC（`neard` + 托盘读写 UI）、PM8150L 闪光灯与托盘手电筒；缺 Goodix 指纹与 HCE | [auxiliary-peripherals.md](docs/components/auxiliary-peripherals.md) |
+| 辅助外设 | 部分 | PM8150 RTC、PN547 NFC（`neard` + 托盘读写 UI）、PM8150L 闪光灯与托盘手电筒；缺 Goodix 指纹与 HCE | [auxiliary-peripherals.md](docs/components/auxiliary-peripherals.md) |
 | 传感器 | 可用 | SLPI FastRPC + `hexagonrpc` + `libssc` + `iio-sensor-proxy` | [sensors.md](docs/components/sensors.md) |
 
 ## 快速开始
@@ -46,7 +46,7 @@ git clone -b alphaplus-v2026.10 https://github.com/YUeH885/u-boot.git source/u-b
 ## 目录与文档
 
 - [nixos/](nixos/)：NixOS 模块、交叉构建覆盖、板级软件包与固件/配置资产（内核配置见 [alphaplus-kernel.config](nixos/pkgs/kernel/alphaplus-kernel.config)）
-- [tools/](tools/)：镜像构建、在线部署、boot 刷写及相机/VPU/SSC 验证工具
+- [tools/](tools/)：镜像构建、在线部署、boot 刷写、CI 缓存发布与 [tools/hw-tests/](tools/hw-tests/)（相机/VPU/CDSP/SSC 硬件验证）
 - [.github/](.github/)：GitHub Actions 构建与 R2 缓存发布工作流
 - [source/](source/)（不纳入 Git）：本地可选的 Linux / U-Boot 源码工作区
 - 文档索引：

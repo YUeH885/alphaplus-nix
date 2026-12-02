@@ -24,7 +24,7 @@ tools/build-images.sh boot     # 仅构建 boot.img（.#boot，包含 u-boot.bin
 tools/build-images.sh rootfs   # 构建 boot.ext4（2 GiB /boot）与 rootfs.f2fs（64 GiB F2FS /）
 ```
 
-系统默认创建 `root` 与普通用户 `alphaplus`（初始密码同为 `alphaplus`，见 [users.nix](../nixos/modules/system/users.nix)）。
+系统默认创建 `root`（仅 SSH 公钥登录，未设置密码）与普通用户 `alphaplus`（初始密码 `alphaplus`，见 [users.nix](../nixos/modules/system/users.nix)）。
 
 ### 单项构建与检查
 
@@ -70,7 +70,7 @@ sudo nixos-rebuild switch --flake github:YUeH885/alphaplus-nix#alphaplus
 
 ## CI 与 R2 二进制缓存
 
-[.github/workflows/ci.yml](../.github/workflows/ci.yml) 在 `push` 到 `main`、PR 或手动触发时于 `ubuntu-24.04-arm` 原生构建 `#alphaplus` 完整系统、`uboot` 与 `boot`。
+[.github/workflows/ci.yml](../.github/workflows/ci.yml) 在 `push` 到 `main`、PR 或手动触发时于 `ubuntu-latest` 检查全平台 flake 与 `alphaplus-cross` 交叉求值，并于 `ubuntu-24.04-arm` 原生构建 `#alphaplus` 完整系统、`uboot` 与 `boot`。
 
 非 PR 构建完成后，[r2-cache.py](../tools/ci/r2-cache.py) 仅签名并上传闭包中无 `cache.nixos.org-1:` 签名的路径（`zstd` 压缩，`nix-cache-info` 设为 `Priority: 41`），随后清理 R2 中不在本次活动清单内的旧对象，不保留历史版本。
 

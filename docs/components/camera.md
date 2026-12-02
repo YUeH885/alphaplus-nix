@@ -30,12 +30,12 @@ S5K3M5 与 IMX520 通过 GPIO29/49 `video-mux` 共用 `csiphy2` 与 MCLK2，支�
 ## 硬件人脸检测与 ToF
 
 - **Titan 175 FD501（`qcom-fd`）**：导出 `/dev/qcom-fd`（单帧最多 35 张人脸、全角度、无需固件）；`HardwareFdEngine` 在开启 `FaceDetectMode` 时异步处理 NV12 亮度平面，输出元数据并联动 AWB/AF。
-- **IRS2381C ToF**：作为第 5 路独立相机注册（不占用 VFE0/1），`TofDemodulator` 读取板载 `nvmem`（`PMDJGF` 校准与 NTC 温补），输出 `224×172` `NV12` 伪彩预览、`R16` 毫米深度图及 `SBGGR12_CSI2P` 原始相位流；离线工具见 [process-camera-tof.py](../../tools/process-camera-tof.py)。
+- **IRS2381C ToF**：作为第 5 路独立相机注册（不占用 VFE0/1），`TofDemodulator` 读取板载 `nvmem`（`PMDJGF` 校准与 NTC 温补），输出 `224×172` `NV12` 伪彩预览、`R16` 毫米深度图及 `SBGGR12_CSI2P` 原始相位流；离线工具见 [process-camera-tof.py](../../tools/hw-tests/camera/process-camera-tof.py)。
 
 ## 桌面应用
 
 - **GNOME Snapshot（`snapshot-alphaplus`）**：Turnip Vulkan 渲染，GStreamer `v4l2h264enc` 硬件编码 MP4，关闭前摄预览镜像并在显示/拍照/录像前校正 `Front ToF Camera` 竖直翻转。
-- **qcam / qrca / PipeWire**：`qcam` 支持 `ScalerCrop` 变焦与裁切域点击对焦；`qrca` 走 Qt Multimedia + `libcameraprovider`；[pipewire-bluetooth/default.nix](../../nixos/pkgs/pipewire-bluetooth/default.nix) 编译 `libspa-libcamera.so` 供浏览器和 Portal 调用。
+- **qcam / qrca / PipeWire**：`qcam` 支持 `ScalerCrop` 变焦与裁切域点击对焦；`qrca` 走 Qt Multimedia + `libcameraprovider`；[pipewire-spa-alphaplus/default.nix](../../nixos/pkgs/pipewire-spa-alphaplus/default.nix) 编译 `libspa-libcamera.so` 供浏览器和 Portal 调用。
 
 ## 未实现
 

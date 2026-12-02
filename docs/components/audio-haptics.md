@@ -13,8 +13,8 @@
 
 ## 用户空间路由与采样率
 
-- **ALSA 与 UCM**：`alsa-utils` overlay 注入 `00-alphaplus.conf` 初始化默认录音路由，[51-alphaplus.conf](../../nixos/files/alsa/51-alphaplus.conf) 定义 `Headphones`、`DisplayPort` 与 `Speakers` 互斥 Profile，以及 `AMIC3`（左）+ `AMIC1`（右）立体声麦与耳麦输入。
-- **动态声道跟随旋转**：`alphaplus-audio-orientation` 监听 Wayland `DSI-1` 旋转方向，通过 WirePlumber 2×2 filter-graph 在 DSP 前交换左右声道或混为单声道（竖屏）。
+- **ALSA 与 ACP**：`alsa-utils` overlay 注入 `00-alphaplus.conf` 初始化默认录音路由，[51-alphaplus.conf](../../nixos/files/alsa/51-alphaplus.conf) 定义 ALSA PCM 别名，[alsa-card-profile/](../../nixos/files/alsa-card-profile/) 定义 `Headphones`、`DisplayPort` 与 `Speakers` 互斥 Profile，以及 `AMIC3`（左）+ `AMIC1`（右）立体声麦与耳麦输入。
+- **动态声道跟随旋转**：`alphaplus-audio-orientation` 经 `org.alphaplus.KWinHelper` 监听 `DSI-1` 旋转方向，通过 WirePlumber 2×2 filter-graph 在 DSP 前交换左右声道或混为单声道（竖屏）。
 - **高采样率直通与扬声器锁频**：[audio.nix](../../nixos/modules/hardware/audio.nix) 与内核共同对有线耳机（`TERT_MI2S_RX`）放行 `44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz`（`S32_LE`）；[51-alphaplus-audio.conf](../../nixos/files/wireplumber/wireplumber.conf.d/51-alphaplus-audio.conf) 将扬声器节点锁定在 `48 kHz` 以匹配固定 `SEC_MI2S_RX` / TFADSP 后端。
 
 ## 蜂窝通话音频
