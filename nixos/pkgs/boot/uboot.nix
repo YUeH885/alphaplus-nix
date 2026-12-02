@@ -5,11 +5,7 @@
   version = "2026.10-alphaplus";
   src = uboot-src;
 
-  filesToInstall = [ "u-boot.bin" "dts/dt.dtb" ];
-
-  postInstall = ''
-    ln -s dt.dtb "$out/u-boot.dtb"
-  '';
+  filesToInstall = [ "u-boot.bin" ];
 
   extraMeta = {
     description = "U-Boot bootloader for LG G8 ThinQ (LM-G820N)";
