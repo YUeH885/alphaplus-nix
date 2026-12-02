@@ -4,11 +4,13 @@
 from contextlib import ExitStack
 from dataclasses import dataclass
 import errno
+import json
 import os
 from pathlib import Path
 import struct
 import subprocess
 import sys
+import time
 
 
 MAINTENANCE_ACTIONS = frozenset({
@@ -22,6 +24,12 @@ INPUT_EVENT = struct.Struct("llHHi")
 EV_KEY, EV_REL, EV_ABS, EV_SW = 1, 2, 3, 5
 ABS_MT_TRACKING_ID = 0x39
 USB_SLEEP_POLICY = "@usb_sleep_policy@"
+BUSCTL = "@busctl@"
+NEARD_SERVICE = "org.neard"
+NEARD_ADAPTER_IFACE = "org.neard.Adapter"
+MAX_MAINTENANCE_CYCLES = 10
+MIN_MAINTENANCE_INTERVAL_S = 10.0
+MAX_RAPID_MAINTENANCE = 3
 
 
 @dataclass(frozen=True)
@@ -75,7 +83,8 @@ def maintenance_wakeup(before, after, wakeup_irq, summary_action):
         if irq.actions <= MAINTENANCE_ACTIONS:
             return True
         # The GPIO summary wakes the system before nested IRQs are dispatched.
-        return (irq.actions == {summary_action} and bool(children)
+        return (summary_action is not None
+                and irq.actions == {summary_action} and bool(children)
                 and all(child.actions and child.actions <= MAINTENANCE_ACTIONS
                         for child in children))
 
@@ -147,18 +156,119 @@ def apply_usb_sleep_policy(action):
         print(f"USB sleep policy {action} exited with {result.returncode}", file=sys.stderr, flush=True)
 
 
+def _dbus_variant_bool(props, key):
+    entry = props.get(key)
+    if isinstance(entry, dict):
+        return bool(entry.get("data"))
+    return bool(entry)
+
+
+def prepare_nfc_sleep():
+    """Power off any active neard adapters before s2idle to release PN547 VEN / LN_BB_CLK2."""
+    saved = []
+    try:
+        result = subprocess.run(
+            [BUSCTL, "--system", "--json=short", "call", NEARD_SERVICE, "/",
+             "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"],
+            check=False, capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode != 0:
+            return saved
+        payload = json.loads(result.stdout)
+        objects = payload.get("data", [{}])[0]
+        if not isinstance(objects, dict):
+            return saved
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Skipping NFC pre-sleep check: {error}", file=sys.stderr, flush=True)
+        return saved
+
+    for path, interfaces in objects.items():
+        if not isinstance(interfaces, dict):
+            continue
+        adapter = interfaces.get(NEARD_ADAPTER_IFACE)
+        if not isinstance(adapter, dict) or not _dbus_variant_bool(adapter, "Powered"):
+            continue
+        polling = _dbus_variant_bool(adapter, "Polling")
+        if polling:
+            subprocess.run(
+                [BUSCTL, "--system", "call", NEARD_SERVICE, path, NEARD_ADAPTER_IFACE, "StopPollLoop"],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            )
+        off = subprocess.run(
+            [BUSCTL, "--system", "set-property", NEARD_SERVICE, path,
+             NEARD_ADAPTER_IFACE, "Powered", "b", "false"],
+            check=False, capture_output=True, text=True, timeout=5,
+        )
+        if off.returncode == 0:
+            saved.append((path, polling))
+        else:
+            print(f"Failed to power off NFC adapter {path} before sleep: {off.stderr.strip()}",
+                  file=sys.stderr, flush=True)
+    return saved
+
+
+def restore_nfc_sleep(saved):
+    for path, polling in saved:
+        try:
+            on = subprocess.run(
+                [BUSCTL, "--system", "set-property", NEARD_SERVICE, path,
+                 NEARD_ADAPTER_IFACE, "Powered", "b", "true"],
+                check=False, capture_output=True, text=True, timeout=5,
+            )
+            if on.returncode != 0:
+                print(f"Failed to restore NFC adapter {path} power: {on.stderr.strip()}",
+                      file=sys.stderr, flush=True)
+                continue
+            if polling:
+                subprocess.run(
+                    [BUSCTL, "--system", "call", NEARD_SERVICE, path,
+                     NEARD_ADAPTER_IFACE, "StartPollLoop", "s", "Initiator"],
+                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                )
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"Failed to restore NFC adapter {path}: {error}", file=sys.stderr, flush=True)
+
+
+def read_summary_action():
+    try:
+        return Path("/sys/class/power_supply/parallel/device").resolve(strict=True).parent.name
+    except OSError as error:
+        print(
+            f"Parallel charger summary device unavailable ({error}); continuing without GPIO summary matching",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
+
+
 def main():
-    summary_action = Path("/sys/class/power_supply/parallel/device").resolve(strict=True).parent.name
+    summary_action = read_summary_action()
+    nfc_saved = prepare_nfc_sleep()
     apply_usb_sleep_policy("prepare")
     try:
         with InputMonitor() as inputs:
             before = read_irqs()
+            cycles = 0
+            rapid_cycles = 0
             while True:
+                started = time.monotonic()
                 subprocess.run(["/usr/lib/systemd/systemd-sleep", "suspend"], check=True)
+                elapsed = time.monotonic() - started
                 wakeup_irq = read_wakeup_irq()
                 after = read_irqs()
                 if inputs.active() or not maintenance_wakeup(before, after, wakeup_irq, summary_action):
                     print(f"Suspend completed on wakeup IRQ {wakeup_irq}", flush=True)
+                    return 0
+
+                cycles += 1
+                rapid_cycles = rapid_cycles + 1 if elapsed < MIN_MAINTENANCE_INTERVAL_S else 0
+                if cycles >= MAX_MAINTENANCE_CYCLES or rapid_cycles >= MAX_RAPID_MAINTENANCE:
+                    print(
+                        f"Stopping charger maintenance loop after {cycles} cycles "
+                        f"({rapid_cycles} rapid, last elapsed {elapsed:.1f}s) on IRQ {wakeup_irq}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     return 0
 
                 apply_usb_sleep_policy("prepare")
@@ -180,6 +290,7 @@ def main():
                 before = current
     finally:
         apply_usb_sleep_policy("restore")
+        restore_nfc_sleep(nfc_saved)
 
 
 if __name__ == "__main__":

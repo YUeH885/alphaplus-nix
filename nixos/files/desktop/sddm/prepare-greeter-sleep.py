@@ -10,7 +10,7 @@ import time
 
 def loginctl(*args):
     return subprocess.run(
-        ["loginctl", *args], check=True, stdout=subprocess.PIPE, text=True
+        ["@loginctl@", *args], check=True, stdout=subprocess.PIPE, text=True
     ).stdout
 
 

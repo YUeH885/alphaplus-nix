@@ -2,9 +2,14 @@
 #include <KAuth/ActionReply>
 #include <KAuth/HelperSupport>
 #include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QSaveFile>
 #include <QVariantMap>
 #include <stdexcept>
@@ -109,6 +114,10 @@ void applySettings(const Settings &current, const Settings &target)
 
 void saveSettings(const Settings &settings)
 {
+    const auto dirPath = QFileInfo(statePath).absolutePath();
+    if (!QDir().mkpath(dirPath))
+        fail(u"Could not create %1"_s.arg(dirPath));
+
     const auto data = QJsonDocument(QJsonObject{
         {u"start"_s, settings.start},
         {u"end"_s, settings.end},
@@ -119,6 +128,18 @@ void saveSettings(const Settings &settings)
         fail(u"Could not save %1: %2"_s.arg(file.fileName(), file.errorString()));
 }
 
+void notifySettingsChanged()
+{
+    auto bus = QDBusConnection::systemBus();
+    if (!bus.isConnected())
+        return;
+    const auto signal = QDBusMessage::createSignal(
+        u"/org/alphaplus/ChargeControl"_s,
+        u"org.alphaplus.ChargeControl"_s,
+        u"SettingsChanged"_s);
+    bus.send(signal);
+}
+
 void changeSettings(const Settings &current, const Settings &target, bool persist)
 {
     validate(target);
@@ -126,6 +147,7 @@ void changeSettings(const Settings &current, const Settings &target, bool persis
         applySettings(current, target);
         if (persist)
             saveSettings(target);
+        notifySettingsChanged();
     } catch (const std::exception &) {
         try {
             applySettings(readSettings(), current);
@@ -145,12 +167,29 @@ void restoreSettings()
         return;
     }
 
-    const auto saved = QJsonDocument::fromJson(readFile(file)).object();
+    QJsonParseError parseError{};
+    const auto doc = QJsonDocument::fromJson(readFile(file), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        qWarning("Discarding corrupt charge settings %s: %s",
+                 qUtf8Printable(statePath), qUtf8Printable(parseError.errorString()));
+        saveSettings(current);
+        return;
+    }
+
+    const auto saved = doc.object();
     const Settings target{
         saved.value(u"start"_s).toInt(-1),
         saved.value(u"end"_s).toInt(-1),
         saved.value(u"behaviour"_s).toString().toLatin1(),
     };
+    try {
+        validate(target);
+    } catch (const std::exception &error) {
+        qWarning("Discarding invalid charge settings %s: %s",
+                 qUtf8Printable(statePath), error.what());
+        saveSettings(current);
+        return;
+    }
     changeSettings(current, target, false);
 }
 

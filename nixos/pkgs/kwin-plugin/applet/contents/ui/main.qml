@@ -36,7 +36,7 @@ PlasmoidItem {
             display: Controls.AbstractButton.IconOnly
             icon.name: Plasmoid.icon
             text: root.label
-            enabled: brightness.available
+            enabled: brightness.available && !brightness.busy
             Controls.ToolTip.visible: hovered
             Controls.ToolTip.text: brightness.error || root.label
             onClicked: brightness.toggle()

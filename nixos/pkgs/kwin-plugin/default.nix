@@ -1,5 +1,6 @@
 { lib
 , stdenv
+, buildPackages
 , cmake
 , ninja
 , pkg-config
@@ -14,7 +15,7 @@
 }:
 
 stdenv.mkDerivation {
-  pname = "alphaplus-auto-brightness";
+  pname = "alphaplus-kwin-plugin";
   inherit (kdePackages.kwin) version;
 
   src = ./.;
@@ -40,8 +41,17 @@ stdenv.mkDerivation {
   ] ++ lib.optional (qtbaseHost != null)
     "-DCMAKE_AUTOMOC_EXECUTABLE=${qtbaseHost}/libexec/moc";
 
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    ${buildPackages.stdenv.cc}/bin/c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+      -I"$src/src" "$src/tests/test_sw43410brightness.cpp" -o test_sw43410brightness
+    ./test_sw43410brightness
+    runHook postCheck
+  '';
+
   meta = {
-    description = "Stock display brightness policy and Plasma tray control for the LG G8 ThinQ";
+    description = "Unified KWin device integration plugin and auto-brightness tray applet for the LG G8 ThinQ";
     license = lib.licenses.gpl2Plus;
     platforms = lib.platforms.linux;
   };

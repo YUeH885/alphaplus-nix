@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Iterable
 
 
@@ -107,11 +108,25 @@ def read_policy_mode(policy_file: Path = DEFAULT_POLICY_FILE) -> str:
     return "auto"
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def write_policy_mode(mode: str, policy_file: Path = DEFAULT_POLICY_FILE) -> None:
     if mode not in VALID_MODES:
         raise ValueError(f"Unsupported policy mode {mode!r}; expected one of {', '.join(VALID_MODES)}")
-    policy_file.parent.mkdir(parents=True, exist_ok=True)
-    policy_file.write_text(f"{mode}\n", encoding="utf-8")
+    _atomic_write_text(policy_file, f"{mode}\n")
 
 
 def query_power_profile(busctl_bin: str = BUSCTL_BIN) -> str:
@@ -160,7 +175,8 @@ def _is_usb0_active(sysfs_root: Path) -> bool:
 
 
 def _is_ttygs0_open(proc_root: Path, dev_root: Path) -> bool:
-    target = os.path.realpath(dev_root / "ttyGS0")
+    raw_target = str(dev_root / "ttyGS0")
+    targets = {raw_target, os.path.realpath(raw_target)}
     try:
         entries = list(proc_root.iterdir())
     except OSError:
@@ -175,7 +191,7 @@ def _is_ttygs0_open(proc_root: Path, dev_root: Path) -> bool:
             continue
         for fd in fds:
             try:
-                if os.path.realpath(fd) == target:
+                if os.readlink(fd) in targets:
                     return True
             except OSError:
                 continue
@@ -402,8 +418,7 @@ def prepare_sleep(
             current = _read_text(path)
             if current in {"enabled", "disabled"}:
                 saved[str(path)] = current
-        state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(saved, sort_keys=True), encoding="utf-8")
+        _atomic_write_text(state_file, json.dumps(saved, sort_keys=True))
 
     desired = "enabled" if decision.retain else "disabled"
     for path in targets:
@@ -417,6 +432,9 @@ def restore_sleep(state_file: Path = DEFAULT_STATE_FILE) -> bool:
         return False
     try:
         saved = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        print(f"warning: discarding corrupt USB sleep state {state_file}: {error}", file=sys.stderr, flush=True)
+        return False
     finally:
         state_file.unlink(missing_ok=True)
 

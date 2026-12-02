@@ -238,6 +238,28 @@ class UsbSleepPolicyTest(unittest.TestCase):
         self.assertFalse(d.retain)
         self.assertEqual(d.reason, "host-idle-power-off")
 
+    def test_corrupt_state_file_self_heals_on_prepare_and_restore(self) -> None:
+        _write(self.state, "{broken json")
+        self.assertFalse(restore_sleep(self.state))
+        self.assertFalse(self.state.exists())
+
+        _write(self.state, '["wrong-schema"]')
+        d = prepare_sleep(
+            sysfs_root=self.sysfs,
+            proc_root=self.proc,
+            dev_root=self.dev,
+            policy_file=self.policy,
+            state_file=self.state,
+            profile_override="balanced",
+        )
+        self.assertFalse(d.retain)
+        self.assertTrue(self.state.exists())
+        self.assertTrue(restore_sleep(self.state))
+
+    def test_invalid_policy_mode_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            write_policy_mode("invalid-mode", self.policy)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,7 @@ PlasmoidItem {
     readonly property string label: !flashlight.available ? i18n("Flashlight unavailable")
         : flashlight.active ? i18n("Turn off flashlight") : i18n("Turn on flashlight")
 
-    Plasmoid.icon: flashlightIcon
+    Plasmoid.icon: flashlight.error ? "dialog-warning" : flashlightIcon
     Plasmoid.status: flashlight.active ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus
     Plasmoid.onActivated: flashlight.toggle()
     activationTogglesExpanded: false
@@ -25,6 +25,11 @@ PlasmoidItem {
     compactRepresentation: toggleButton
     fullRepresentation: toggleButton
 
+    onVisibleChanged: {
+        if (visible)
+            flashlight.refresh()
+    }
+
     Component {
         id: toggleButton
 
@@ -32,7 +37,7 @@ PlasmoidItem {
             Layout.minimumWidth: Kirigami.Units.iconSizes.small
             Layout.minimumHeight: Kirigami.Units.iconSizes.small
             display: Controls.AbstractButton.IconOnly
-            icon.name: flashlight.error ? "dialog-warning" : root.flashlightIcon
+            icon.name: Plasmoid.icon
             text: root.label
             enabled: flashlight.available
             Controls.ToolTip.visible: hovered
@@ -43,13 +48,5 @@ PlasmoidItem {
 
     Backend.Flashlight {
         id: flashlight
-    }
-
-    Timer {
-        interval: 2000
-        running: root.visible
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: flashlight.refresh()
     }
 }

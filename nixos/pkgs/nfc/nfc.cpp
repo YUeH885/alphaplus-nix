@@ -7,13 +7,14 @@
 #include <QDBusObjectPath>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
-#include <QDBusUnixFileDescriptor>
+#include <QDBusServiceWatcher>
 #include <QDBusVariant>
 #include <QDesktopServices>
 #include <QGuiApplication>
 #include <QMap>
 #include <QQmlExtensionPlugin>
 #include <QStringList>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -32,9 +33,6 @@ constexpr auto TAG_IFACE = "org.neard.Tag";
 constexpr auto RECORD_IFACE = "org.neard.Record";
 constexpr auto PROPS_IFACE = "org.freedesktop.DBus.Properties";
 constexpr auto OBJECT_MANAGER_IFACE = "org.freedesktop.DBus.ObjectManager";
-constexpr auto LOGIN1_SERVICE = "org.freedesktop.login1";
-constexpr auto LOGIN1_PATH = "/org/freedesktop/login1";
-constexpr auto LOGIN1_MANAGER_IFACE = "org.freedesktop.login1.Manager";
 
 bool isPrintableUtf8(const QByteArray &bytes, QString *decodedOut)
 {
@@ -196,6 +194,7 @@ public:
     explicit NfcController(QObject *parent = nullptr)
         : QObject(parent)
         , m_bus(QDBusConnection::systemBus())
+        , m_watcher(QString::fromLatin1(NEARD_SERVICE), m_bus, QDBusServiceWatcher::WatchForOwnerChange)
     {
         qDBusRegisterMetaType<InterfaceMap>();
         qDBusRegisterMetaType<ManagedObjectMap>();
@@ -209,12 +208,8 @@ public:
         m_bus.connect(QString::fromLatin1(NEARD_SERVICE), QString(),
                       QString::fromLatin1(PROPS_IFACE), QStringLiteral("PropertiesChanged"),
                       this, SLOT(onPropertiesChanged(QString, QVariantMap, QStringList, QDBusMessage)));
-        m_bus.connect(QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
-                      QStringLiteral("org.freedesktop.DBus"), QStringLiteral("NameOwnerChanged"),
-                      this, SLOT(onNameOwnerChanged(QString, QString, QString)));
-        m_bus.connect(QString::fromLatin1(LOGIN1_SERVICE), QString::fromLatin1(LOGIN1_PATH),
-                      QString::fromLatin1(LOGIN1_MANAGER_IFACE), QStringLiteral("PrepareForSleep"),
-                      this, SLOT(onPrepareForSleep(bool)));
+        connect(&m_watcher, &QDBusServiceWatcher::serviceOwnerChanged,
+                this, &NfcController::onServiceOwnerChanged);
 
         refresh();
     }
@@ -237,20 +232,10 @@ public:
 
     Q_INVOKABLE void refresh()
     {
-        QDBusMessage msg = QDBusMessage::createMethodCall(
-            QString::fromLatin1(NEARD_SERVICE), QStringLiteral("/"),
-            QString::fromLatin1(OBJECT_MANAGER_IFACE), QStringLiteral("GetManagedObjects"));
-        auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(msg), this);
-        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
-            w->deleteLater();
-            QDBusPendingReply<ManagedObjectMap> reply = *w;
-            if (reply.isError()) {
-                resetAdapterState();
-                setDaemonError(tr("NFC daemon unavailable: %1").arg(reply.error().message()));
-                return;
-            }
-            applyManagedObjects(reply.value());
-        });
+        if (m_refreshScheduled)
+            return;
+        m_refreshScheduled = true;
+        QTimer::singleShot(0, this, &NfcController::performRefresh);
     }
 
     Q_INVOKABLE void toggle()
@@ -267,8 +252,6 @@ public:
 
         setError({});
         setStatusMessage({});
-        if (!on)
-            m_restoreOnWake = false;
         m_desiredPowered = on;
         m_desiredPolling = on;
 
@@ -417,6 +400,29 @@ Q_SIGNALS:
     void errorChanged();
 
 private Q_SLOTS:
+    void performRefresh()
+    {
+        m_refreshScheduled = false;
+        const quint64 generation = ++m_refreshGeneration;
+
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QString::fromLatin1(NEARD_SERVICE), QStringLiteral("/"),
+            QString::fromLatin1(OBJECT_MANAGER_IFACE), QStringLiteral("GetManagedObjects"));
+        auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(msg), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, generation](QDBusPendingCallWatcher *w) {
+            w->deleteLater();
+            if (generation != m_refreshGeneration)
+                return;
+            QDBusPendingReply<ManagedObjectMap> reply = *w;
+            if (reply.isError()) {
+                resetAdapterState();
+                setDaemonError(tr("NFC daemon unavailable: %1").arg(reply.error().message()));
+                return;
+            }
+            applyManagedObjects(reply.value());
+        });
+    }
+
     void onInterfacesAdded(const QDBusObjectPath &, const InterfaceMap &)
     {
         refresh();
@@ -440,7 +446,6 @@ private Q_SLOTS:
             bool changedAny = false;
             if (changed.contains(QStringLiteral("Powered"))) {
                 m_powered = changed.value(QStringLiteral("Powered")).toBool();
-                syncSleepInhibitor();
                 changedAny = true;
             }
             if (changed.contains(QStringLiteral("Polling"))) {
@@ -463,13 +468,10 @@ private Q_SLOTS:
         }
     }
 
-    void onNameOwnerChanged(const QString &name, const QString &, const QString &newOwner)
+    void onServiceOwnerChanged(const QString &, const QString &, const QString &newOwner)
     {
-        if (name != QLatin1String(NEARD_SERVICE))
-            return;
+        ++m_refreshGeneration;
         if (newOwner.isEmpty()) {
-            m_sleepPowerOffInFlight = false;
-            releaseSleepInhibitor();
             resetAdapterState();
             setDaemonError(tr("NFC daemon stopped"));
             return;
@@ -477,39 +479,6 @@ private Q_SLOTS:
         if (m_daemonError)
             setError({});
         refresh();
-    }
-
-    void onPrepareForSleep(bool goingToSleep)
-    {
-        m_sleeping = goingToSleep;
-        if (goingToSleep) {
-            // Turning the adapter off on sleep prevents holding PN547 VEN and RPMH_LN_BB_CLK2 active in s2idle.
-            if (m_available && m_powered) {
-                m_restoreOnWake = true;
-                m_restorePollOnWake = m_polling;
-                m_desiredPowered = false;
-                m_desiredPolling = false;
-                m_sleepPowerOffInFlight = true;
-                if (m_polling)
-                    stopScanAndPowerOff();
-                else
-                    sendSetPowered(false, false);
-            } else {
-                releaseSleepInhibitor();
-            }
-            return;
-        }
-
-        if (m_restoreOnWake) {
-            const bool resumePoll = m_restorePollOnWake;
-            m_restoreOnWake = false;
-            m_restorePollOnWake = false;
-            m_desiredPowered = true;
-            m_desiredPolling = resumePoll;
-            sendSetPowered(true, resumePoll);
-        } else if (m_powered) {
-            acquireSleepInhibitor();
-        }
     }
 
 private:
@@ -571,7 +540,6 @@ private:
         m_polling = polling;
         m_mode = mode;
         m_protocols = protocols;
-        syncSleepInhibitor();
         if (m_available && m_daemonError)
             setError({});
 
@@ -625,26 +593,16 @@ private:
         auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(stopMsg), this);
         connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
             w->deleteLater();
-            if (m_desiredPowered) {
-                if (m_sleepPowerOffInFlight) {
-                    m_sleepPowerOffInFlight = false;
-                    syncSleepInhibitor();
-                }
+            if (m_desiredPowered)
                 return;
-            }
             sendSetPowered(false, false);
         });
     }
 
     void sendSetPowered(bool on, bool startPollingOnSuccess)
     {
-        if (m_adapterPath.isEmpty()) {
-            if (!on && m_sleepPowerOffInFlight) {
-                m_sleepPowerOffInFlight = false;
-                releaseSleepInhibitor();
-            }
+        if (m_adapterPath.isEmpty())
             return;
-        }
 
         QDBusMessage msg = QDBusMessage::createMethodCall(
             QString::fromLatin1(NEARD_SERVICE), m_adapterPath,
@@ -658,10 +616,6 @@ private:
                 [this, on, startPollingOnSuccess](QDBusPendingCallWatcher *w) {
             w->deleteLater();
             QDBusPendingReply<> reply = *w;
-            if (!on && m_sleepPowerOffInFlight) {
-                m_sleepPowerOffInFlight = false;
-                releaseSleepInhibitor();
-            }
             if (!isBenignPowerReply(reply.error(), on)) {
                 setError(tr("Could not change NFC power: %1").arg(reply.error().message()));
                 refresh();
@@ -714,48 +668,6 @@ private:
         });
     }
 
-    void acquireSleepInhibitor()
-    {
-        if (!m_powered || m_sleeping || m_sleepPowerOffInFlight
-            || m_sleepInhibitor.isValid() || m_sleepInhibiting)
-            return;
-
-        m_sleepInhibiting = true;
-        QDBusMessage msg = QDBusMessage::createMethodCall(
-            QString::fromLatin1(LOGIN1_SERVICE),
-            QString::fromLatin1(LOGIN1_PATH),
-            QString::fromLatin1(LOGIN1_MANAGER_IFACE),
-            QStringLiteral("Inhibit"));
-        msg << QStringLiteral("sleep")
-            << QStringLiteral("alphaplus-nfc")
-            << QStringLiteral("Power off NFC before sleep")
-            << QStringLiteral("delay");
-
-        auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(msg), this);
-        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
-            w->deleteLater();
-            m_sleepInhibiting = false;
-            QDBusPendingReply<QDBusUnixFileDescriptor> reply = *w;
-            if (reply.isError())
-                return;
-            if (m_powered && !m_sleeping && !m_sleepPowerOffInFlight)
-                m_sleepInhibitor = reply.value();
-        });
-    }
-
-    void releaseSleepInhibitor()
-    {
-        m_sleepInhibitor = QDBusUnixFileDescriptor();
-    }
-
-    void syncSleepInhibitor()
-    {
-        if (m_powered && !m_sleeping && !m_sleepPowerOffInFlight)
-            acquireSleepInhibitor();
-        else if (!m_sleepPowerOffInFlight)
-            releaseSleepInhibitor();
-    }
-
     void setStatusMessage(const QString &message)
     {
         if (m_statusMessage == message)
@@ -783,17 +695,14 @@ private:
     }
 
     QDBusConnection m_bus;
-    QDBusUnixFileDescriptor m_sleepInhibitor;
+    QDBusServiceWatcher m_watcher;
+    quint64 m_refreshGeneration = 0;
+    bool m_refreshScheduled = false;
     bool m_available = false;
     bool m_powered = false;
     bool m_polling = false;
     bool m_desiredPowered = false;
     bool m_desiredPolling = false;
-    bool m_sleeping = false;
-    bool m_sleepInhibiting = false;
-    bool m_sleepPowerOffInFlight = false;
-    bool m_restoreOnWake = false;
-    bool m_restorePollOnWake = false;
     bool m_tagPresent = false;
     bool m_hasTagData = false;
     bool m_tagReadOnly = false;
@@ -819,8 +728,6 @@ class NfcPlugin : public QQmlExtensionPlugin
 public:
     void registerTypes(const char *uri) override
     {
-        qDBusRegisterMetaType<InterfaceMap>();
-        qDBusRegisterMetaType<ManagedObjectMap>();
         qmlRegisterType<NfcController>(uri, 1, 0, "NfcController");
     }
 };

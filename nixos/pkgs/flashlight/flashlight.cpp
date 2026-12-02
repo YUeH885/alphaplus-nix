@@ -2,7 +2,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QQmlExtensionPlugin>
+#include <QVector>
 #include <qqml.h>
+
+#include <utility>
 
 namespace {
 struct FlashChannel {
@@ -31,9 +34,22 @@ int readBrightness(const QString &path)
     if (!file.open(QIODevice::ReadOnly))
         return -1;
 
-    bool valid;
+    bool valid = false;
     const int value = file.readAll().trimmed().toInt(&valid);
     return valid ? value : -1;
+}
+
+bool writeBrightness(const QString &path, int brightness, QString *errorOut = nullptr)
+{
+    const auto value = QByteArray::number(brightness) + '\n';
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Unbuffered)
+        || file.write(value) != value.size()) {
+        if (errorOut)
+            *errorOut = file.errorString();
+        return false;
+    }
+    return true;
 }
 }
 
@@ -56,15 +72,16 @@ public:
 
     Q_INVOKABLE void refresh()
     {
-        bool available = false;
+        bool available = true;
         bool active = false;
         for (const auto &ch : channels) {
             const int brightness = readBrightness(ch.brightnessPath);
-            if (brightness >= 0 && QFileInfo(ch.brightnessPath).isWritable()) {
-                available = true;
-                if (brightness > 0)
-                    active = true;
+            if (brightness < 0 || !QFileInfo(ch.brightnessPath).isWritable()) {
+                available = false;
+                continue;
             }
+            if (brightness > 0)
+                active = true;
         }
         if (m_available == available && m_active == active)
             return;
@@ -83,31 +100,30 @@ public:
         }
 
         const bool turnOn = !m_active;
-        bool anyWritten = false;
-        QString lastError;
+        QVector<std::pair<QString, int>> rollback;
+        QString errorText;
 
         for (const auto &ch : channels) {
-            if (!QFileInfo(ch.brightnessPath).isWritable())
-                continue;
-
-            const int brightness = turnOn ? readBrightness(ch.maximumPath) : 0;
-            if (turnOn && brightness <= 0) {
-                lastError = tr("Could not read flashlight brightness");
-                continue;
+            const int previous = readBrightness(ch.brightnessPath);
+            const int target = turnOn ? readBrightness(ch.maximumPath) : 0;
+            if (turnOn && target <= 0) {
+                errorText = tr("Could not read flashlight brightness");
+                break;
             }
-
-            const auto value = QByteArray::number(brightness) + '\n';
-            QFile file(ch.brightnessPath);
-            if (!file.open(QIODevice::WriteOnly | QIODevice::Unbuffered)
-                || file.write(value) != value.size()) {
-                lastError = tr("Could not set flashlight: %1").arg(file.errorString());
-                continue;
+            QString ioError;
+            if (!writeBrightness(ch.brightnessPath, target, &ioError)) {
+                errorText = tr("Could not set flashlight: %1").arg(ioError);
+                break;
             }
-            anyWritten = true;
+            if (previous >= 0)
+                rollback.append({ch.brightnessPath, previous});
         }
 
-        if (!anyWritten) {
-            setError(lastError.isEmpty() ? tr("Flashlight is unavailable") : lastError);
+        if (!errorText.isEmpty()) {
+            for (const auto &[path, previous] : std::as_const(rollback))
+                writeBrightness(path, previous);
+            setError(errorText);
+            refresh();
             return;
         }
 

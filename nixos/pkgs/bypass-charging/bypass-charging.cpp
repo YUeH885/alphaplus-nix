@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <KAuth/Action>
 #include <KAuth/ExecuteJob>
+#include <QDBusConnection>
 #include <QFile>
 #include <QQmlExtensionPlugin>
 #include <QRegularExpression>
@@ -9,6 +10,8 @@
 
 namespace {
 const auto chargeBehaviourPath = QStringLiteral("/sys/class/power_supply/battery/charge_behaviour");
+const auto chargeControlPath = QStringLiteral("/org/alphaplus/ChargeControl");
+const auto chargeControlIface = QStringLiteral("org.alphaplus.ChargeControl");
 
 QStringList readTokens(const QString &path)
 {
@@ -20,7 +23,8 @@ QStringList readTokens(const QString &path)
     if (text.isEmpty())
         return {};
 
-    return text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+    return text.split(whitespace, Qt::SkipEmptyParts);
 }
 }
 
@@ -35,6 +39,9 @@ class BypassCharging : public QObject
 public:
     explicit BypassCharging(QObject *parent = nullptr) : QObject(parent)
     {
+        QDBusConnection::systemBus().connect(
+            {}, chargeControlPath, chargeControlIface, QStringLiteral("SettingsChanged"),
+            this, SLOT(refresh()));
         refresh();
     }
 
@@ -43,6 +50,7 @@ public:
     bool busy() const { return m_busy; }
     QString error() const { return m_error; }
 
+public Q_SLOTS:
     Q_INVOKABLE void refresh()
     {
         const QStringList tokens = readTokens(chargeBehaviourPath);

@@ -79,7 +79,7 @@ rustPlatform.buildRustPackage {
     install -Dm644 pkg/lib/systemd/system/fcitx5-osk-key-helper.service.in \
       "$out/lib/systemd/system/fcitx5-osk-key-helper.service"
 
-    # Omit fyi.fortime.Fcitx5Osk.KwinLauncher.service: alphaplus-lockscreen manages
+    # Omit fyi.fortime.Fcitx5Osk.KwinLauncher.service: alphaplus-kwin-plugin manages
     # KWin InputMethod switching, and D-Bus server activation races with it.
     for item in "$out"/share/applications/*.desktop "$out"/share/dbus-1/services/*.service "$out"/lib/systemd/system/*.service; do
       substituteInPlace "$item" --replace-fail '@INSTALL_BIN_DIR@' "$out/bin"
@@ -94,8 +94,9 @@ rustPlatform.buildRustPackage {
   '';
 
   postFixup = ''
+    patchelf --add-rpath "${lib.makeLibraryPath [ libglvnd vulkan-loader wayland libxkbcommon ]}" \
+      "$out/bin/fcitx5-osk"
     wrapProgram "$out/bin/fcitx5-osk" \
-      --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ libglvnd vulkan-loader wayland libxkbcommon ]}" \
       --prefix XDG_DATA_DIRS : "$out/share"
     wrapProgram "$out/bin/fcitx5-osk-kwin-launcher" \
       --set-default FCITX5_OSK_KWIN_LAUNCHER_HEALTH_CHECK_SECONDS 86400

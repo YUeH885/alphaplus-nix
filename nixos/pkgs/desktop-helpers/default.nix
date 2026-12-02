@@ -1,51 +1,67 @@
 { lib
 , stdenv
+, buildPackages
 , python3
 , makeWrapper
-, kdePackages
 , pipewire
 }:
 
 let
-  pythonModules = with python3.pkgs; requiredPythonModules [
+  commonModules = with python3.pkgs; requiredPythonModules [
+    dbus-python
+    pygobject3
+  ];
+  touchpadModules = with python3.pkgs; requiredPythonModules [
     dbus-python
     pygobject3
     evdev
     libevdev
-    pywayland
   ];
-  touchpadKeyboardJs = ../../files/desktop/touchpad-keyboard.js;
 in
 stdenv.mkDerivation {
   pname = "alphaplus-desktop-helpers";
   version = "1.0.0";
 
-  src = ./src;
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [
+      ./src/audio-orientation.py
+      ./src/kwin_helper.py
+      ./src/screen_lock.py
+      ./src/touchpad.py
+      ./tests/test_helpers.py
+    ];
+  };
 
-  nativeBuildInputs = [ makeWrapper ];
+  nativeBuildInputs = [ makeWrapper buildPackages.python3 ];
   buildInputs = [ python3 ];
 
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    python3 -m unittest discover -s tests -v
+    runHook postCheck
+  '';
+
   installPhase = ''
-    mkdir -p $out/bin $out/lib $out/share/alphaplus
+    runHook preInstall
+    mkdir -p $out/bin $out/lib
 
-    cp display_orientation.py output_configuration.py screen_lock.py $out/lib/
-    cp ${touchpadKeyboardJs} $out/share/alphaplus/touchpad-keyboard.js
+    cp src/kwin_helper.py src/screen_lock.py $out/lib/
 
-    for script in audio-orientation.py touchpad.py lockscreen.py; do
-      base=$(basename "$script" .py)
-      target="$out/bin/alphaplus-$base"
-      cp "$script" "$target"
-      chmod +x "$target"
-      wrapProgram "$target" \
-        --prefix PATH : "${lib.makeBinPath [ pipewire kdePackages.kconfig ]}" \
-        --prefix PYTHONPATH : "$out/lib:${lib.makeSearchPath python3.sitePackages pythonModules}" \
-        --set-default ALPHAPLUS_TOUCHPAD_KEYBOARD_JS "$out/share/alphaplus/touchpad-keyboard.js" \
-        --set-default PLASMA_WAYLAND_PROTOCOLS_DIR "${kdePackages.plasma-wayland-protocols}/share/plasma-wayland-protocols"
-    done
+    install -Dm755 src/audio-orientation.py "$out/bin/alphaplus-audio-orientation"
+    wrapProgram "$out/bin/alphaplus-audio-orientation" \
+      --prefix PATH : "${lib.makeBinPath [ pipewire ]}" \
+      --prefix PYTHONPATH : "$out/lib:${lib.makeSearchPath python3.sitePackages commonModules}"
+
+    install -Dm755 src/touchpad.py "$out/bin/alphaplus-touchpad"
+    wrapProgram "$out/bin/alphaplus-touchpad" \
+      --prefix PYTHONPATH : "$out/lib:${lib.makeSearchPath python3.sitePackages touchpadModules}"
+    runHook postInstall
   '';
 
   meta = with lib; {
-    description = "Hardware orientation, touchpad interception, and power helpers for LM-G820N";
+    description = "Hardware orientation and touchpad interception helpers for LM-G820N";
     license = licenses.gpl2Plus;
     platforms = platforms.linux;
   };

@@ -15,7 +15,7 @@ PlasmoidItem {
     readonly property string label: !bypass.available ? i18n("Bypass charging unavailable")
         : bypass.active ? i18n("Disable bypass charging") : i18n("Enable bypass charging")
 
-    Plasmoid.icon: bypassIcon
+    Plasmoid.icon: bypass.error ? "dialog-warning" : bypassIcon
     Plasmoid.status: bypass.active ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus
     Plasmoid.onActivated: bypass.toggle()
     activationTogglesExpanded: false
@@ -25,6 +25,11 @@ PlasmoidItem {
     compactRepresentation: toggleButton
     fullRepresentation: toggleButton
 
+    onVisibleChanged: {
+        if (visible)
+            bypass.refresh()
+    }
+
     Component {
         id: toggleButton
 
@@ -32,7 +37,7 @@ PlasmoidItem {
             Layout.minimumWidth: Kirigami.Units.iconSizes.small
             Layout.minimumHeight: Kirigami.Units.iconSizes.small
             display: Controls.AbstractButton.IconOnly
-            icon.name: bypass.error ? "dialog-warning" : root.bypassIcon
+            icon.name: Plasmoid.icon
             text: root.label
             enabled: bypass.available && !bypass.busy
             Controls.ToolTip.visible: hovered
@@ -43,13 +48,5 @@ PlasmoidItem {
 
     Backend.BypassCharging {
         id: bypass
-    }
-
-    Timer {
-        interval: 2000
-        running: root.visible
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: bypass.refresh()
     }
 }

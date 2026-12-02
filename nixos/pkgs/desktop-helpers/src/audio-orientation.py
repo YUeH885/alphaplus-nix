@@ -8,11 +8,12 @@ import os
 import signal
 import subprocess
 
-from display_orientation import DisplayOrientation, TRANSFORMS
+from kwin_helper import KWinHelperClient, TRANSFORMS
 
 logger = logging.getLogger("alphaplus-audio-orientation")
 SPEAKERS = "alsa_output.platform-sound.speakers"
 CONTROLS = ("top:Gain 1", "top:Gain 2", "bottom:Gain 1", "bottom:Gain 2")
+MAX_BUFFER_BYTES = 4 * 1024 * 1024
 
 
 def channel_matrix(transform):
@@ -78,20 +79,23 @@ class AudioOrientationManager:
 
 
 class PipeWireMonitor:
-    def __init__(self, callback, loop):
-        from gi.repository import GLib
-
+    def __init__(self, callback, loop, process=None):
         self.callback = callback
         self.loop = loop
         self.error = None
         self.buffer = ""
-        self.decoder = codecs.getincrementaldecoder("utf-8")()
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.json_decoder = json.JSONDecoder()
-        self.process = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"], stdout=subprocess.PIPE)
-        os.set_blocking(self.process.stdout.fileno(), False)
-        self.source = GLib.io_add_watch(
-            self.process.stdout.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._read,
-        )
+        self.process = process
+        self.source = None
+        if process is None:
+            from gi.repository import GLib
+
+            self.process = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"], stdout=subprocess.PIPE)
+            os.set_blocking(self.process.stdout.fileno(), False)
+            self.source = GLib.io_add_watch(
+                self.process.stdout.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._read,
+            )
 
     def _read(self, fd, condition):
         try:
@@ -108,6 +112,9 @@ class PipeWireMonitor:
 
     def feed(self, data):
         self.buffer += data
+        if len(self.buffer) > MAX_BUFFER_BYTES:
+            self.buffer = ""
+            raise RuntimeError(f"PipeWire monitor buffer exceeded {MAX_BUFFER_BYTES} bytes")
         while True:
             self.buffer = self.buffer.lstrip()
             if not self.buffer:
@@ -120,11 +127,13 @@ class PipeWireMonitor:
             self.callback(objects)
 
     def close(self):
-        from gi.repository import GLib
-
         if self.source is not None:
+            from gi.repository import GLib
+
             GLib.source_remove(self.source)
             self.source = None
+        if self.process is None:
+            return
         if self.process.poll() is None:
             self.process.terminate()
             try:
@@ -134,31 +143,35 @@ class PipeWireMonitor:
                 self.process.wait(timeout=5)
         else:
             self.process.wait(timeout=5)
-        self.process.stdout.close()
+        if self.process.stdout is not None:
+            self.process.stdout.close()
 
 
 def main():
+    import dbus
+    from dbus.mainloop.glib import DBusGMainLoop
     from gi.repository import GLib, GLibUnix
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
     loop = GLib.MainLoop()
     manager = AudioOrientationManager()
-    orientation = DisplayOrientation()
+    helper = None
     monitor = None
     for signum in (signal.SIGTERM, signal.SIGINT):
         GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, lambda: (loop.quit(), False)[1])
     try:
-        orientation.start(manager.update, loop)
+        helper = KWinHelperClient(bus, GLib, on_transform=manager.update)
         monitor = PipeWireMonitor(manager.pipewire_update, loop)
         loop.run()
-        if orientation.error:
-            raise orientation.error
         if monitor.error:
             raise monitor.error
     finally:
         if monitor is not None:
             monitor.close()
-        orientation.close()
+        if helper is not None:
+            helper.close()
 
 
 if __name__ == "__main__":

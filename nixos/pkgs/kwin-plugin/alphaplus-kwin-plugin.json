@@ -1,0 +1,7 @@
+{
+    "KPlugin": {
+        "Name": "AlphaPlus Device Integration",
+        "Description": "SW43410 automatic brightness, keyboard avoidance, lockscreen policy, greeter power key, and helper D-Bus bridge",
+        "EnabledByDefault": true
+    }
+}

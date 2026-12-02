@@ -5,10 +5,12 @@ The touchscreen is grabbed and its contacts are forwarded to a virtual
 touchpad, so libinput and KWin provide pointer motion, tap-to-click,
 tap-and-drag, scrolling and touchpad gestures, all configurable in the
 system settings. The Assistant key controls the on-screen keyboard and
-switches between touchpad mode and direct touch. Display orientation
-follows the compositor through Wayland output events.
+switches between touchpad mode and direct touch. Display orientation and
+keyboard visibility come directly from KWin's org.alphaplus.KWinHelper
+D-Bus interface.
 """
 
+from contextlib import ExitStack
 import glob
 import logging
 import os
@@ -19,21 +21,16 @@ import time
 
 import libevdev
 
-from display_orientation import DisplayOrientation, TRANSFORMS
+from kwin_helper import KWinHelperClient, TRANSFORMS
 from screen_lock import ScreenLockMonitor
 
 DOUBLE_PRESS_TIMEOUT_MS = 300
+POWER_KEY_SYNC_TIMEOUT_MS = 500
 GRAB_DELAY = 0.15
 TOUCHPAD_RESOLUTION = 45
 BLANK_SUPPRESSION_TIMEOUT = 1.2
 VIRTUAL_NAME = "LG G8 Touchpad"
 INPUT_EVENT = struct.Struct("llHHi")
-TOUCHPAD_BUS_NAME = "org.alphaplus.Touchpad"
-TOUCHPAD_OBJECT_PATH = "/org/alphaplus/Touchpad"
-TOUCHPAD_SCRIPT_NAME = "alphaplus-touchpad-keyboard"
-TOUCHPAD_SCRIPT_PATH = os.environ.get(
-    "ALPHAPLUS_TOUCHPAD_KEYBOARD_JS", "/usr/share/alphaplus/touchpad-keyboard.js"
-)
 OSK_BUS_NAME = "fyi.fortime.Fcitx5Osk"
 OSK_OBJECT_PATH = "/fyi/fortime/Fcitx5Osk/Controller"
 OSK_INTERFACE = "fyi.fortime.Fcitx5Osk.Controller1"
@@ -90,13 +87,15 @@ def find_key_device(paths, InputDevice, ecodes, name, code):
 
 
 class Touchpad:
-    def __init__(self, device, ecodes, UInput, AbsInfo, raw_x_max, raw_y_max, initial_transform="Normal"):
+    def __init__(self, device, ecodes, UInput, AbsInfo, raw_x_max, raw_y_max,
+                 initial_transform="Normal", glib=None):
         self.device = device
         self.source = libevdev.Device(open(device.fd, "rb", buffering=0, closefd=False))
         self.slots = self.source.slots
         self.ecodes = ecodes
         self.UInput = UInput
         self.AbsInfo = AbsInfo
+        self.GLib = glib
         self.raw_x_max = raw_x_max
         self.raw_y_max = raw_y_max
         self.current_transform = initial_transform or "Normal"
@@ -105,6 +104,8 @@ class Touchpad:
         self.enabled = True
         self.locked = False
         self.grab_when_released = False
+        self.grab_timer_source = None
+        self.suppression_timer_source = None
         self.contacts = self.read_contacts()
         self.cancelled = False
         self.forwarded = {}
@@ -115,6 +116,22 @@ class Touchpad:
         self.restore_touchpad = False
         self.on_virtual_replaced = None
         self.on_keyboard_toggle = None
+
+    def _glib(self):
+        if self.GLib is None:
+            from gi.repository import GLib
+            self.GLib = GLib
+        return self.GLib
+
+    def _cancel_grab_timer(self):
+        if self.grab_timer_source is not None:
+            self._glib().source_remove(self.grab_timer_source)
+            self.grab_timer_source = None
+
+    def _cancel_suppression_timer(self):
+        if self.suppression_timer_source is not None:
+            self._glib().source_remove(self.suppression_timer_source)
+            self.suppression_timer_source = None
 
     def _create_virtual(self):
         is_landscape = self.current_transform in ("Rotated270", "Rotated90")
@@ -182,6 +199,7 @@ class Touchpad:
             return
         self.enabled = enabled
         self.grab_when_released = False
+        self._cancel_grab_timer()
         if enabled:
             # Give KWin time to consume the finger lifts before taking the device.
             self.schedule_grab()
@@ -193,10 +211,13 @@ class Touchpad:
             logging.info("Touchpad mode disabled")
 
     def schedule_grab(self):
-        from gi.repository import GLib
-        GLib.timeout_add(int(GRAB_DELAY * 1000), self.grab_if_enabled)
+        self._cancel_grab_timer()
+        self.grab_timer_source = self._glib().timeout_add(
+            int(GRAB_DELAY * 1000), self.grab_if_enabled
+        )
 
     def grab_if_enabled(self):
+        self.grab_timer_source = None
         if self.enabled and not self.locked:
             if self.contacts:
                 self.grab_when_released = True
@@ -211,6 +232,7 @@ class Touchpad:
             return
         self.locked = locked
         self.grab_when_released = False
+        self._cancel_grab_timer()
         self.cancel_gesture()
         if locked:
             if not self.grabbed_for_suppression:
@@ -245,10 +267,13 @@ class Touchpad:
             except OSError:
                 pass
         self.cancel_gesture()
-        from gi.repository import GLib
-        GLib.timeout_add(int(BLANK_SUPPRESSION_TIMEOUT * 1000), self._on_suppression_timeout)
+        self._cancel_suppression_timer()
+        self.suppression_timer_source = self._glib().timeout_add(
+            int(BLANK_SUPPRESSION_TIMEOUT * 1000), self._on_suppression_timeout
+        )
 
     def _on_suppression_timeout(self):
+        self.suppression_timer_source = None
         if self.suppressed_until > 0 and time.monotonic() >= self.suppressed_until:
             if not self.contacts:
                 self.cancel_suppression()
@@ -257,6 +282,7 @@ class Touchpad:
         return False
 
     def cancel_suppression(self):
+        self._cancel_suppression_timer()
         self.suppressed_until = 0.0
         self.suppress_wait_release = False
         if self.grabbed_for_suppression:
@@ -410,6 +436,7 @@ class Touchpad:
             self.on_keyboard_toggle(not self.keyboard_shown)
 
     def close(self):
+        self._cancel_grab_timer()
         self.cancel_suppression()
         self.release()
         self.ungrab()
@@ -461,25 +488,64 @@ class AssistantKey:
 
 
 class PowerKeyRelay:
-    def __init__(self, device, touchpad, ecodes, UInput):
+    def __init__(self, device, touchpad, ecodes, UInput, glib=None):
         self.device = device
         self.touchpad = touchpad
         self.ecodes = ecodes
+        self.GLib = glib
         self.virtual = UInput({ecodes.EV_KEY: [ecodes.KEY_POWER]}, name="LG G8 Power Key")
         self.grabbed = False
         self.devices = set()
         self.waiting = set()
         self.pending = []
+        self.sync_timeout_source = None
         touchpad.on_virtual_replaced = self.touchpad_replaced
+
+    def _cancel_sync_timeout(self):
+        if self.sync_timeout_source is not None and self.GLib is not None:
+            self.GLib.source_remove(self.sync_timeout_source)
+        self.sync_timeout_source = None
+
+    def _arm_sync_timeout(self):
+        self._cancel_sync_timeout()
+        if self.waiting and self.GLib is not None:
+            self.sync_timeout_source = self.GLib.timeout_add(
+                POWER_KEY_SYNC_TIMEOUT_MS, self._on_sync_timeout
+            )
+
+    def _on_sync_timeout(self):
+        self.sync_timeout_source = None
+        if self.waiting:
+            logging.warning(
+                "Timed out waiting for KWin touchpad replacement events %s; forwarding power key",
+                sorted(self.waiting),
+            )
+            self.waiting.clear()
+            self.forward_pending()
+        return False
+
+    def reset_kwin_state(self):
+        self._cancel_sync_timeout()
+        self.devices.clear()
+        self.waiting.clear()
+        self.pending.clear()
+        if self.grabbed:
+            try:
+                self.device.ungrab()
+            except OSError:
+                pass
+            self.grabbed = False
 
     def touchpad_replaced(self, old_path, new_path):
         if not self.pending:
             return
         old_name = os.path.basename(old_path)
+        new_name = os.path.basename(new_path)
         self.waiting.discard(("added", old_name))
         if old_name in self.devices:
             self.waiting.add(("removed", old_name))
-        self.waiting.add(("added", os.path.basename(new_path)))
+        self.waiting.add(("added", new_name))
+        self._arm_sync_timeout()
 
     def grab_if_ready(self):
         names = {os.path.basename(self.virtual.device.path),
@@ -509,6 +575,7 @@ class PowerKeyRelay:
     def forward_pending(self):
         if self.waiting:
             return
+        self._cancel_sync_timeout()
         for value in self.pending:
             self.virtual.write(self.ecodes.EV_KEY, self.ecodes.KEY_POWER, value)
             self.virtual.syn()
@@ -524,24 +591,24 @@ class PowerKeyRelay:
                 continue
             self.pending.append(event.value)
             if event.value == 1 and not self.waiting:
-                old_name = os.path.basename(self.touchpad.virtual.device.path)
-                self.waiting.add(("removed", old_name))
                 self.touchpad.on_power_key(True)
-                new_name = os.path.basename(self.touchpad.virtual.device.path)
-                self.waiting.add(("added", new_name))
             self.forward_pending()
         return True
 
     def close(self):
+        self._cancel_sync_timeout()
         if self.grabbed:
-            self.device.ungrab()
+            try:
+                self.device.ungrab()
+            except OSError:
+                pass
+            self.grabbed = False
         self.virtual.close()
         self.device.close()
 
 
 def main():
     import dbus
-    import dbus.service
     from dbus.mainloop.glib import DBusGMainLoop
     from evdev import AbsInfo, InputDevice, UInput, ecodes, list_devices
     from gi.repository import GLib, GLibUnix
@@ -549,150 +616,104 @@ def main():
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     input_paths = list_devices()
-    device = find_touchscreen(input_paths, InputDevice, ecodes)
-    device_x_max = device.absinfo(ecodes.ABS_MT_POSITION_X).max
-    device_y_max = device.absinfo(ecodes.ABS_MT_POSITION_Y).max
 
-    orientation = DisplayOrientation()
-    if orientation.error:
-        orientation.close()
-        raise orientation.error
-    initial_transform = orientation.transform or "Normal"
+    with ExitStack() as stack:
+        device = find_touchscreen(input_paths, InputDevice, ecodes)
+        stack.callback(device.close)
+        device_x_max = device.absinfo(ecodes.ABS_MT_POSITION_X).max
+        device_y_max = device.absinfo(ecodes.ABS_MT_POSITION_Y).max
 
-    touchpad = Touchpad(
-        device, ecodes, UInput, AbsInfo, device_x_max, device_y_max, initial_transform
-    )
-    logging.info("Using %s as a touchpad (initial orientation: %s)", device.name, initial_transform)
+        touchpad = Touchpad(
+            device, ecodes, UInput, AbsInfo, device_x_max, device_y_max, "Normal", glib=GLib
+        )
+        stack.callback(touchpad.close)
+        logging.info("Using %s as a touchpad", device.name)
 
-    power_key = find_key_device(input_paths, InputDevice, ecodes, "pm8941_pwrkey", ecodes.KEY_POWER)
-    if power_key is None:
-        raise RuntimeError("No pm8941 power key found")
+        power_key = find_key_device(input_paths, InputDevice, ecodes, "pm8941_pwrkey", ecodes.KEY_POWER)
+        if power_key is None:
+            raise RuntimeError("No pm8941 power key found")
+        try:
+            power = PowerKeyRelay(power_key, touchpad, ecodes, UInput, glib=GLib)
+        except BaseException:
+            power_key.close()
+            raise
+        stack.callback(power.close)
 
-    power = PowerKeyRelay(power_key, touchpad, ecodes, UInput)
-    manager_path = "/org/kde/KWin/InputDevice"
-    manager_interface = "org.kde.KWin.InputDeviceManager"
-    # KWin processes libinput's final button and scroll events before deviceRemoved.
-    for member, callback in (("deviceAdded", power.device_added), ("deviceRemoved", power.device_removed)):
-        bus.add_signal_receiver(callback, signal_name=member, dbus_interface=manager_interface,
-                                bus_name="org.kde.KWin", path=manager_path)
+        manager_path = "/org/kde/KWin/InputDevice"
+        manager_interface = "org.kde.KWin.InputDeviceManager"
+        # KWin processes libinput's final button and scroll events before deviceRemoved.
+        for member, callback in (("deviceAdded", power.device_added), ("deviceRemoved", power.device_removed)):
+            match = bus.add_signal_receiver(callback, signal_name=member, dbus_interface=manager_interface,
+                                            bus_name="org.kde.KWin", path=manager_path)
+            stack.callback(match.remove)
 
-    loop = GLib.MainLoop()
-    lock_error = None
-    kwin_error = None
+        loop = GLib.MainLoop()
+        lock_error = None
 
-    def monitoring_failed(error):
-        nonlocal lock_error
-        logging.error("Screen lock monitoring failed", exc_info=(type(error), error, error.__traceback__))
-        lock_error = error
-        loop.quit()
+        def monitoring_failed(error):
+            nonlocal lock_error
+            logging.error("Screen lock monitoring failed", exc_info=(type(error), error, error.__traceback__))
+            lock_error = error
+            loop.quit()
 
-    touchpad.set_locked(True)
-    monitor = ScreenLockMonitor(bus, lambda locked: touchpad.set_locked(locked is None or locked),
-                                monitoring_failed)
+        touchpad.set_locked(True)
+        monitor = ScreenLockMonitor(bus, lambda locked: touchpad.set_locked(locked is None or locked),
+                                    monitoring_failed)
+        stack.callback(monitor.close)
 
-    class KeyboardWatcher(dbus.service.Object):
-        def __init__(self):
-            self.name = dbus.service.BusName(TOUCHPAD_BUS_NAME, bus, do_not_queue=True)
-            super().__init__(self.name, TOUCHPAD_OBJECT_PATH)
-            self.kwin_owner = ""
-            self.script = None
-
-        @dbus.service.method(TOUCHPAD_BUS_NAME, in_signature="b", out_signature="", sender_keyword="sender")
-        def SetKeyboardShown(self, shown, sender=None):
-            if sender != self.kwin_owner:
-                raise dbus.DBusException("Keyboard events must come from KWin",
-                                         name="org.freedesktop.DBus.Error.AccessDenied")
-            touchpad.set_keyboard_shown(bool(shown))
-
-        def attach_kwin(self, owner):
-            nonlocal kwin_error
+        def on_kwin_owner(owner):
+            if not owner:
+                power.reset_kwin_state()
+                return
             try:
-                self.kwin_owner = str(owner)
-                self.script = None
-                touchpad.set_keyboard_shown(False)
-                if not self.kwin_owner:
-                    power.devices.clear()
-                    return
                 properties = dbus.Interface(
-                    bus.get_object(self.kwin_owner, manager_path, introspect=False),
+                    bus.get_object(owner, manager_path, introspect=False),
                     "org.freedesktop.DBus.Properties",
                 )
                 power.devices = set(properties.Get(manager_interface, "devicesSysNames"))
                 power.grab_if_ready()
-                scripting = dbus.Interface(
-                    bus.get_object(self.kwin_owner, "/Scripting", introspect=False),
-                    "org.kde.kwin.Scripting",
+            except dbus.DBusException as error:
+                logging.warning("Failed to query KWin input devices: %s", error)
+
+        def toggle_keyboard(show):
+            try:
+                controller = dbus.Interface(
+                    bus.get_object(OSK_BUS_NAME, OSK_OBJECT_PATH, introspect=False),
+                    OSK_INTERFACE,
                 )
-                if scripting.isScriptLoaded(TOUCHPAD_SCRIPT_NAME):
-                    scripting.unloadScript(TOUCHPAD_SCRIPT_NAME)
-                script_id = int(scripting.loadScript(TOUCHPAD_SCRIPT_PATH, TOUCHPAD_SCRIPT_NAME, signature="ss"))
-                if script_id < 0:
-                    raise RuntimeError("KWin could not load the touchpad keyboard script")
-                self.script = scripting
-                script = dbus.Interface(
-                    bus.get_object(self.kwin_owner, f"/Scripting/Script{script_id}", introspect=False),
-                    "org.kde.kwin.Script",
-                )
-                script.run()
-            except Exception as error:
-                logging.error("Failed to attach to KWin", exc_info=(type(error), error, error.__traceback__))
-                kwin_error = error
-                loop.quit()
+                if show:
+                    controller.ForceShow()
+                else:
+                    controller.ForceHide()
+            except dbus.DBusException as error:
+                logging.warning("Failed to %s on-screen keyboard: %s", "show" if show else "hide", error)
 
-        def close(self):
-            if self.script and bus.name_has_owner("org.kde.KWin"):
-                try:
-                    self.script.unloadScript(TOUCHPAD_SCRIPT_NAME)
-                except dbus.DBusException:
-                    pass
+        touchpad.on_keyboard_toggle = toggle_keyboard
+        helper = KWinHelperClient(
+            bus,
+            GLib,
+            on_transform=touchpad.set_transform,
+            on_keyboard=touchpad.set_keyboard_shown,
+            on_kwin_owner=on_kwin_owner,
+        )
+        stack.callback(helper.close)
 
-    def toggle_keyboard(show):
-        try:
-            controller = dbus.Interface(
-                bus.get_object(OSK_BUS_NAME, OSK_OBJECT_PATH, introspect=False),
-                OSK_INTERFACE,
-            )
-            if show:
-                controller.ForceShow()
-            else:
-                controller.ForceHide()
-        except dbus.DBusException as error:
-            logging.warning("Failed to %s on-screen keyboard: %s", "show" if show else "hide", error)
+        GLibUnix.fd_add_full(GLib.PRIORITY_DEFAULT, device.fd, GLib.IO_IN, touchpad.on_readable)
+        GLibUnix.fd_add_full(GLib.PRIORITY_HIGH, power_key.fd, GLib.IO_IN, power.on_readable)
+        assistant_device = find_key_device(input_paths, InputDevice, ecodes, "gpio-keys", ecodes.KEY_TV)
+        if assistant_device is not None:
+            assistant_key = AssistantKey(assistant_device, touchpad, ecodes, GLib)
+            stack.callback(assistant_key.close)
+            GLibUnix.fd_add_full(GLib.PRIORITY_DEFAULT, assistant_device.fd, GLib.IO_IN, assistant_key.on_readable)
+        else:
+            logging.warning("No Assistant key found")
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, lambda: (loop.quit(), False)[1])
 
-    touchpad.on_keyboard_toggle = toggle_keyboard
-    keyboard_watcher = KeyboardWatcher()
-    kwin_watch = bus.watch_name_owner("org.kde.KWin", keyboard_watcher.attach_kwin)
-    orientation.start(touchpad.set_transform, loop)
-    GLibUnix.fd_add_full(GLib.PRIORITY_DEFAULT, device.fd, GLib.IO_IN, touchpad.on_readable)
-    GLibUnix.fd_add_full(GLib.PRIORITY_HIGH, power_key.fd, GLib.IO_IN, power.on_readable)
-    assistant_device = find_key_device(input_paths, InputDevice, ecodes, "gpio-keys", ecodes.KEY_TV)
-    assistant_key = None
-    if assistant_device is not None:
-        assistant_key = AssistantKey(assistant_device, touchpad, ecodes, GLib)
-        GLibUnix.fd_add_full(GLib.PRIORITY_DEFAULT, assistant_device.fd, GLib.IO_IN, assistant_key.on_readable)
-    else:
-        logging.warning("No Assistant key found")
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, lambda: (loop.quit(), False)[1])
-    try:
         touchpad.grab_if_enabled()
         loop.run()
-        if orientation.error:
-            raise orientation.error
         if lock_error:
             raise lock_error
-        if kwin_error:
-            raise kwin_error
-    finally:
-        kwin_watch.cancel()
-        keyboard_watcher.close()
-        monitor.close()
-        orientation.close()
-        if assistant_key is not None:
-            assistant_key.close()
-        touchpad.close()
-        device.close()
-        power.close()
     return 0
 
 

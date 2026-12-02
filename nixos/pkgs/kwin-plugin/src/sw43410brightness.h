@@ -17,6 +17,12 @@ class Sw43410Brightness
 public:
     using Clock = std::chrono::steady_clock;
 
+    enum class SunlightAction {
+        None,
+        Enable,
+        Disable,
+    };
+
     struct Update {
         std::optional<double> brightness;
         std::optional<Clock::time_point> deadline;
@@ -48,11 +54,46 @@ public:
         return {.brightness = normalizePanelLevel(panelLevels[level]), .deadline = std::nullopt};
     }
 
+    SunlightAction evaluateSunlight(double lux)
+    {
+        if (!std::isfinite(lux) || lux < 0) {
+            return SunlightAction::None;
+        }
+        if (lux <= 9000) {
+            m_sunlightExpired = false;
+            if (m_sunlightActive) {
+                m_sunlightActive = false;
+                return SunlightAction::Disable;
+            }
+            return SunlightAction::None;
+        }
+        if (lux >= 20000 && !m_sunlightActive && !m_sunlightExpired) {
+            return SunlightAction::Enable;
+        }
+        return SunlightAction::None;
+    }
+
+    void markSunlightActive(bool active)
+    {
+        m_sunlightActive = active;
+    }
+
+    void expireSunlight()
+    {
+        m_sunlightActive = false;
+        m_sunlightExpired = true;
+    }
+
+    bool sunlightActive() const { return m_sunlightActive; }
+    bool sunlightExpired() const { return m_sunlightExpired; }
+
     void reset()
     {
         m_lux.reset();
         cancelTransition();
         m_highStep = 0;
+        m_sunlightActive = false;
+        m_sunlightExpired = false;
     }
 
     void cancelTransition()
@@ -65,6 +106,17 @@ public:
         if (lux >= 0 && std::isfinite(lux) && index >= 10 && index <= 255) {
             m_preference = Preference{lux, index, stockIndex(lux)};
         }
+    }
+
+    void setManualPreference(double lux, int index)
+    {
+        if (lux < 0 || !std::isfinite(lux) || index < 10 || index > 255) {
+            return;
+        }
+        setPreference(lux, index);
+        cancelTransition();
+        m_lux = lux;
+        m_highStep = 0;
     }
 
     static int preferenceIndex(double brightness)
@@ -90,7 +142,7 @@ public:
 private:
     static double normalizePanelLevel(int level)
     {
-        // PowerDevil maps the internal display's normalized range to 1–1023.
+        // PowerDevil maps the internal display's normalized range to 1-1023.
         return (level - 1) / 1022.0;
     }
     enum class Direction {
@@ -281,6 +333,8 @@ private:
     std::optional<Pending> m_pending;
     std::optional<Preference> m_preference;
     std::size_t m_highStep = 0;
+    bool m_sunlightActive = false;
+    bool m_sunlightExpired = false;
 };
 
 } // namespace KWin
