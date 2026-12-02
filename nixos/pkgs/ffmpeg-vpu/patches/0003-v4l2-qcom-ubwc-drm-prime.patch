@@ -1,10 +1,10 @@
 Subject: [PATCH] avcodec/v4l2: export QCOM UBWC NV12 via DRM_PRIME
 
 diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
-index fe16851..5c1f40b 100644
+index aa26c8e..e5d0181 100644
 --- a/libavcodec/v4l2_buffers.c
 +++ b/libavcodec/v4l2_buffers.c
-@@ -554,6 +554,45 @@ static int v4l2_buffer_export_dmabuf(V4L2Buffer *avbuf)
+@@ -574,6 +574,45 @@ static int v4l2_buffer_export_dmabuf(V4L2Buffer *avbuf)
      if (avbuf->num_planes != 1 && avbuf->num_planes != 2)
          return AVERROR_PATCHWELCOME;
  
@@ -51,7 +51,7 @@ index fe16851..5c1f40b 100644
      layer->format = ctx->av_pix_fmt == AV_PIX_FMT_P010LE ?
                      DRM_FORMAT_P010 : DRM_FORMAT_NV12;
 diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
-index 50e803f..b09e12e 100644
+index 50e803f..990ec24 100644
 --- a/libavcodec/v4l2_m2m_dec.c
 +++ b/libavcodec/v4l2_m2m_dec.c
 @@ -23,6 +23,10 @@
@@ -65,7 +65,7 @@ index 50e803f..b09e12e 100644
  #include "libavutil/pixfmt.h"
  #include "libavutil/pixdesc.h"
  #include "libavutil/opt.h"
-@@ -37,6 +41,50 @@
+@@ -37,6 +41,52 @@
  #include "v4l2_m2m.h"
  #include "v4l2_fmt.h"
  
@@ -105,10 +105,12 @@ index 50e803f..b09e12e 100644
 +
 +    if (ioctl(s->fd, VIDIOC_S_FMT, &fmt) < 0)
 +        return AVERROR(errno);
++
++    /* Always keep capture->format aligned with the driver's negotiated layout. */
++    capture->format = fmt;
 +    if ((multiplanar ? fmt.fmt.pix_mp.pixelformat : fmt.fmt.pix.pixelformat) != pixfmt)
 +        return AVERROR(EINVAL);
 +
-+    capture->format = fmt;
 +    return 0;
 +}
 +#endif
@@ -116,22 +118,14 @@ index 50e803f..b09e12e 100644
  static int v4l2_select_capture_format(AVCodecContext *avctx)
  {
      V4L2m2mContext *s = ((V4L2m2mPriv *)avctx->priv_data)->context;
-@@ -63,6 +111,11 @@ static int v4l2_select_capture_format(AVCodecContext *avctx)
-         AVHWFramesContext *frames;
-         int ret;
- 
+@@ -86,6 +136,17 @@ static int v4l2_select_capture_format(AVCodecContext *avctx)
+             av_buffer_unref(&capture->drm_frames_ref);
+             return ret;
+         }
 +#if CONFIG_LIBDRM && defined(V4L2_PIX_FMT_QC08C) && defined(DRM_FORMAT_MOD_QCOM_COMPRESSED)
 +        if (capture->av_pix_fmt == AV_PIX_FMT_NV12)
 +            v4l2_set_capture_pixfmt(avctx, capture, V4L2_PIX_FMT_QC08C, 1);
 +#endif
-+
-         if (!device_ref)
-             return AVERROR(ENOMEM);
-         ((AVDRMDeviceContext *)((AVHWDeviceContext *)device_ref->data)->hwctx)->fd = -1;
-@@ -86,6 +139,13 @@ static int v4l2_select_capture_format(AVCodecContext *avctx)
-             av_buffer_unref(&capture->drm_frames_ref);
-             return ret;
-         }
 +#if CONFIG_LIBDRM && defined(V4L2_PIX_FMT_QC08C) && defined(DRM_FORMAT_MOD_QCOM_COMPRESSED)
 +    } else if (V4L2_TYPE_IS_MULTIPLANAR(capture->type) &&
 +               capture->format.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_QC08C) {
@@ -142,7 +136,7 @@ index 50e803f..b09e12e 100644
      }
  
      return 0;
-@@ -130,10 +190,15 @@ static int v4l2_try_start(AVCodecContext *avctx)
+@@ -130,10 +191,15 @@ static int v4l2_try_start(AVCodecContext *avctx)
      }
  
      /* 2.1 update the AVCodecContext */

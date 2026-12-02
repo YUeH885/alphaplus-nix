@@ -1,5 +1,5 @@
 diff --git a/hexagonrpcd/apps_std.c b/hexagonrpcd/apps_std.c
-index 06519f8..8c7a596 100644
+index 06519f8..3d0066b 100644
 --- a/hexagonrpcd/apps_std.c
 +++ b/hexagonrpcd/apps_std.c
 @@ -22,11 +22,13 @@
@@ -16,7 +16,7 @@ index 06519f8..8c7a596 100644
  #include "interfaces/apps_std.def"
  #include "hexagonfs.h"
  #include "iobuffer.h"
-@@ -45,23 +47,38 @@ static const int apps_std_whence_table[] = {
+@@ -45,23 +47,45 @@ static const int apps_std_whence_table[] = {
  	SEEK_END,
  };
  
@@ -43,10 +43,12 @@ index 06519f8..8c7a596 100644
  
 -	printf("ignore fflush(%u)\n", *fd);
 -#endif
++	if (inbufs[0].s < sizeof(*fd))
++		return AEE_EBADPARM;
++
 +	return hexagonfs_flush(ctx->fds, apps_std_file_index(*fd)) ? AEE_EFAILED : 0;
 +}
- 
--	memset(outbufs[0].p, 0, outbufs[0].s);
++
 +static uint32_t apps_std_fwrite(void *data,
 +				const struct fastrpc_io_buffer *inbufs,
 +				struct fastrpc_io_buffer *outbufs)
@@ -54,8 +56,13 @@ index 06519f8..8c7a596 100644
 +	struct apps_std_ctx *ctx = data;
 +	const uint32_t *fd = inbufs[0].p;
 +	uint32_t *out = outbufs[0].p;
-+	ssize_t ret = hexagonfs_write(ctx->fds, apps_std_file_index(*fd), inbufs[1].s, inbufs[1].p);
++	ssize_t ret;
  
+-	memset(outbufs[0].p, 0, outbufs[0].s);
++	if (inbufs[0].s < sizeof(*fd) || outbufs[0].s < 2 * sizeof(*out))
++		return AEE_EBADPARM;
+ 
++	ret = hexagonfs_write(ctx->fds, apps_std_file_index(*fd), inbufs[1].s, inbufs[1].p);
 +	if (ret < 0) {
 +		fprintf(stderr, "Could not write file: %s\n", strerror(-ret));
 +		return AEE_EFAILED;
@@ -65,7 +72,7 @@ index 06519f8..8c7a596 100644
  	return 0;
  }
  
-@@ -73,7 +90,7 @@ static uint32_t apps_std_fclose(void *data,
+@@ -73,7 +97,7 @@ static uint32_t apps_std_fclose(void *data,
  	const uint32_t *first_in = inbufs[0].p;
  	int ret;
  
@@ -74,7 +81,7 @@ index 06519f8..8c7a596 100644
  	if (ret) {
  		fprintf(stderr, "Could not close: %s\n", strerror(-ret));
  		return AEE_EFAILED;
-@@ -101,7 +118,7 @@ static uint32_t apps_std_fread(void *data,
+@@ -101,7 +125,7 @@ static uint32_t apps_std_fread(void *data,
  	} *first_out = outbufs[0].p;
  	ssize_t ret;
  
@@ -83,7 +90,7 @@ index 06519f8..8c7a596 100644
  			     first_in->buf_size, outbufs[1].p);
  	if (ret < 0) {
  		fprintf(stderr, "Could not read file: %s\n", strerror(-ret));
-@@ -135,7 +152,7 @@ static uint32_t apps_std_fseek(void *data,
+@@ -135,7 +159,7 @@ static uint32_t apps_std_fseek(void *data,
  
  	whence = apps_std_whence_table[first_in->whence];
  
@@ -92,7 +99,7 @@ index 06519f8..8c7a596 100644
  	if (ret) {
  		fprintf(stderr, "Could not seek stream: %s\n", strerror(-ret));
  		return AEE_EFAILED;
-@@ -156,21 +173,32 @@ static uint32_t apps_std_fopen_with_env(void *data,
+@@ -156,21 +180,32 @@ static uint32_t apps_std_fopen_with_env(void *data,
  {
  	struct apps_std_ctx *ctx = data;
  	uint32_t *out = outbufs[0].p;
@@ -133,7 +140,7 @@ index 06519f8..8c7a596 100644
  
  	if (!strcmp(inbufs[1].p, "ADSP_LIBRARY_PATH")) {
  		dirfd = ctx->adsp_library_dirfd;
-@@ -188,11 +216,11 @@ static uint32_t apps_std_fopen_with_env(void *data,
+@@ -188,11 +223,11 @@ static uint32_t apps_std_fopen_with_env(void *data,
  		return AEE_EFAILED;
  	}
  
@@ -147,7 +154,7 @@ index 06519f8..8c7a596 100644
  		return AEE_EFAILED;
  	}
  
-@@ -202,7 +230,7 @@ static uint32_t apps_std_fopen_with_env(void *data,
+@@ -202,7 +237,7 @@ static uint32_t apps_std_fopen_with_env(void *data,
  					  fd);
  #endif
  
@@ -156,7 +163,7 @@ index 06519f8..8c7a596 100644
  
  	return 0;
  }
-@@ -405,69 +433,20 @@ void fastrpc_apps_std_deinit(struct fastrpc_interface *iface)
+@@ -405,69 +440,20 @@ void fastrpc_apps_std_deinit(struct fastrpc_interface *iface)
  }
  
  static const struct fastrpc_function_impl apps_std_procs[] = {
@@ -306,10 +313,18 @@ index 5560718..b519efc 100644
 +
  #endif
 diff --git a/hexagonrpcd/hexagonfs_mapped.c b/hexagonrpcd/hexagonfs_mapped.c
-index 84f48b7..5a86508 100644
+index 84f48b7..5854d25 100644
 --- a/hexagonrpcd/hexagonfs_mapped.c
 +++ b/hexagonrpcd/hexagonfs_mapped.c
-@@ -33,6 +33,7 @@
+@@ -24,6 +24,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <stdbool.h>
++#include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/types.h>
+@@ -33,6 +34,7 @@
  struct mapped_ctx {
  	int fd;
  	DIR *dir;
@@ -317,7 +332,7 @@ index 84f48b7..5a86508 100644
  };
  
  static void mapped_close(void *fd_data)
-@@ -68,6 +69,7 @@ static int mapped_from_dirent(const void *dirent_data, bool dir, void **fd_data)
+@@ -68,6 +70,7 @@ static int mapped_from_dirent(const void *dirent_data, bool dir, void **fd_data)
  	}
  
  	ctx->dir = NULL;
@@ -325,7 +340,7 @@ index 84f48b7..5a86508 100644
  
  	*fd_data = ctx;
  
-@@ -87,9 +89,12 @@ static int mapped_openat(struct hexagonfs_fd *dir,
+@@ -87,9 +90,12 @@ static int mapped_openat(struct hexagonfs_fd *dir,
  	struct mapped_ctx *dir_ctx = dir->data;
  	struct hexagonfs_fd *fd;
  	struct mapped_ctx *ctx;
@@ -339,7 +354,7 @@ index 84f48b7..5a86508 100644
  	ctx = malloc(sizeof(struct mapped_ctx));
  	if (ctx == NULL)
  		return -ENOMEM;
-@@ -103,17 +108,19 @@ static int mapped_openat(struct hexagonfs_fd *dir,
+@@ -103,17 +109,18 @@ static int mapped_openat(struct hexagonfs_fd *dir,
  	if (expect_dir)
  		flags |= O_DIRECTORY;
  
@@ -351,17 +366,16 @@ index 84f48b7..5a86508 100644
  	}
  
  	ctx->dir = NULL;
-+	ctx->writable = false;
++	ctx->writable = dir_ctx->writable;
  
  	fd->refs = 1;
  	fd->up = dir;
 -	fd->ops = &hexagonfs_mapped_ops;
-+	ctx->writable = dir_ctx->writable;
 +	fd->ops = ctx->writable ? &hexagonfs_writable_ops : &hexagonfs_mapped_ops;
  	fd->data = ctx;
  
  	*out = fd;
-@@ -353,3 +360,39 @@ struct hexagonfs_file_ops hexagonfs_mapped_sysfs_ops = {
+@@ -353,3 +360,51 @@ struct hexagonfs_file_ops hexagonfs_mapped_sysfs_ops = {
  	.seek = mapped_seek,
  	.stat = mapped_sysfs_stat,
  };
@@ -378,9 +392,21 @@ index 84f48b7..5a86508 100644
 +static ssize_t mapped_write(struct hexagonfs_fd *fd, size_t size, const void *ptr)
 +{
 +	struct mapped_ctx *ctx = fd->data;
-+	ssize_t ret = write(ctx->fd, ptr, size);
++	const uint8_t *buf = ptr;
++	size_t total = 0;
 +
-+	return ret < 0 ? -errno : ret;
++	while (total < size) {
++		ssize_t ret = write(ctx->fd, buf + total, size - total);
++		if (ret < 0) {
++			if (errno == EINTR)
++				continue;
++			return -errno;
++		}
++		if (ret == 0)
++			return -EIO;
++		total += (size_t)ret;
++	}
++	return (ssize_t)total;
 +}
 +
 +static int mapped_flush(struct hexagonfs_fd *fd)

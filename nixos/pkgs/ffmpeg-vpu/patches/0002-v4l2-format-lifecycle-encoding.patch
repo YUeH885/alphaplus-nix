@@ -1,17 +1,18 @@
 Subject: [PATCH] avcodec/v4l2: handle format changes and buffer lifetimes
 
 diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
-index bb5c971..562d597 100644
+index 84eacaa..aa26c8e 100644
 --- a/libavcodec/v4l2_buffers.c
 +++ b/libavcodec/v4l2_buffers.c
-@@ -32,5 +32,6 @@
+@@ -33,6 +33,7 @@
+ #include <drm_fourcc.h>
  #endif
  #include "libavcodec/avcodec.h"
 +#include "libavutil/imgutils.h"
  #include "libavutil/pixdesc.h"
  #include "refstruct.h"
  #include "v4l2_context.h"
-@@ -48,9 +49,7 @@ static AVRational v4l2_timebase = { 1, USEC_PER_SEC };
+@@ -44,9 +45,7 @@ static AVRational v4l2_timebase = { 1, USEC_PER_SEC };
  
  static inline V4L2m2mContext *buf_to_m2mctx(V4L2Buffer *buf)
  {
@@ -22,7 +23,16 @@ index bb5c971..562d597 100644
  }
  
  static inline AVCodecContext *logger(V4L2Buffer *buf)
-@@ -245,21 +244,18 @@ static void v4l2_free_buffer(void *opaque, uint8_t *unused)
+@@ -215,27 +214,40 @@ static enum AVColorTransferCharacteristic v4l2_get_color_trc(V4L2Buffer *buf)
+     return AVCOL_TRC_UNSPECIFIED;
+ }
+ 
++static int v4l2_wait_dmabuf_ready(V4L2Buffer *avbuf, int timeout_ms);
++static int v4l2_buffer_qbuf(V4L2Buffer *avbuf);
++
+ static void v4l2_free_buffer(void *opaque, uint8_t *unused)
+ {
+     V4L2Buffer* avbuf = opaque;
      V4L2m2mContext *s = buf_to_m2mctx(avbuf);
  
      if (atomic_fetch_sub(&avbuf->context_refcount, 1) == 1) {
@@ -34,29 +44,38 @@ index bb5c971..562d597 100644
 -        } else {
 -            if (s->draining && V4L2_TYPE_IS_OUTPUT(avbuf->context->type)) {
 -                /* no need to queue more buffers to the driver */
--                avbuf->status = V4L2BUF_AVAILABLE;
--            }
--            else if (avbuf->context->streamon)
--                ff_v4l2_buffer_enqueue(avbuf);
--        }
--
--        ff_refstruct_unref(&avbuf->context_ref);
 +        const V4L2m2mContext *context_ref = avbuf->context_ref;
 +        V4L2Context *pool_ref = avbuf->pool_ref;
 +
 +        avbuf->context_ref = NULL;
 +        avbuf->pool_ref = NULL;
-+        if (s->draining && V4L2_TYPE_IS_OUTPUT(avbuf->context->type))
++        if (s->draining && V4L2_TYPE_IS_OUTPUT(avbuf->context->type)) {
 +            avbuf->status = V4L2BUF_AVAILABLE;
-+        else if (avbuf->context->streamon && !s->reinit)
++        } else if (pool_ref) {
++            /* Wait for asynchronous DMA-BUF readers before locking the buffer pool. */
++            if (v4l2_wait_dmabuf_ready(avbuf, 2000) == 0) {
++                ff_mutex_lock(&pool_ref->pool_lock);
++                if (!pool_ref->retired && pool_ref->streamon)
++                    v4l2_buffer_qbuf(avbuf);
++                else
++                    avbuf->status = V4L2BUF_AVAILABLE;
++                ff_mutex_unlock(&pool_ref->pool_lock);
++            } else {
+                 avbuf->status = V4L2BUF_AVAILABLE;
+             }
+-            else if (avbuf->context->streamon)
+-                ff_v4l2_buffer_enqueue(avbuf);
++        } else if (avbuf->context->streamon && !s->reinit) {
 +            ff_v4l2_buffer_enqueue(avbuf);
-+
+         }
+ 
+-        ff_refstruct_unref(&avbuf->context_ref);
 +        ff_refstruct_unref(&pool_ref);
 +        ff_refstruct_unref(&context_ref);
      }
  }
  
-@@ -271,12 +267,13 @@ static int v4l2_buf_increase_ref(V4L2Buffer *in)
+@@ -247,12 +259,13 @@ static int v4l2_buf_increase_ref(V4L2Buffer *in)
          atomic_fetch_add(&in->context_refcount, 1);
      else {
          in->context_ref = ff_refstruct_ref(s->self_ref);
@@ -71,7 +90,7 @@ index bb5c971..562d597 100644
  
      return 0;
  }
-@@ -394,6 +391,32 @@ static int v4l2_buffer_swframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
+@@ -375,6 +388,31 @@ static int v4l2_buffer_swframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
                         fmt.fmt.pix_mp.height : fmt.fmt.pix.height;
      int is_planar_format = 0;
  
@@ -87,7 +106,6 @@ index bb5c971..562d597 100644
 +            row_bytes < 0 || stride < row_bytes || height < frame->height ||
 +            size > out->plane_info[0].length)
 +            return AVERROR(EINVAL);
-+        memset(data, 0, out->plane_info[0].length);
 +        av_image_copy_plane(data, stride, frame->data[0], frame->linesize[0],
 +                            row_bytes, frame->height);
 +        av_image_copy_plane(data + y_size, stride, frame->data[1], frame->linesize[1],
@@ -104,6 +122,37 @@ index bb5c971..562d597 100644
      switch (pixel_format) {
      case V4L2_PIX_FMT_YUV420M:
      case V4L2_PIX_FMT_YVU420M:
+@@ -678,14 +716,10 @@ static int v4l2_wait_dmabuf_ready(V4L2Buffer *avbuf, int timeout_ms)
+     return 0;
+ }
+ 
+-int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf)
++static int v4l2_buffer_qbuf(V4L2Buffer *avbuf)
+ {
+     int ret;
+ 
+-    ret = v4l2_wait_dmabuf_ready(avbuf, V4L2_DMABUF_WAIT_TIMEOUT_MS);
+-    if (ret < 0)
+-        return ret;
+-
+     avbuf->buf.flags = avbuf->flags;
+ 
+     ret = ioctl(buf_to_m2mctx(avbuf)->fd, VIDIOC_QBUF, &avbuf->buf);
+@@ -696,3 +730,14 @@ int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf)
+ 
+     return 0;
+ }
++
++int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf)
++{
++    int ret;
++
++    ret = v4l2_wait_dmabuf_ready(avbuf, V4L2_DMABUF_WAIT_TIMEOUT_MS);
++    if (ret < 0)
++        return ret;
++
++    return v4l2_buffer_qbuf(avbuf);
++}
 diff --git a/libavcodec/v4l2_buffers.h b/libavcodec/v4l2_buffers.h
 index edd94d3..d96ab5b 100644
 --- a/libavcodec/v4l2_buffers.h
@@ -117,7 +166,7 @@ index edd94d3..d96ab5b 100644
      /* keep track of the mmap address and mmap length */
      struct V4L2Plane_info {
 diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
-index 7f5b378..f8d2088 100644
+index 7f5b378..ac21979 100644
 --- a/libavcodec/v4l2_context.c
 +++ b/libavcodec/v4l2_context.c
 @@ -28,6 +28,7 @@
@@ -354,7 +403,7 @@ index 7f5b378..f8d2088 100644
      int i, j;
  
      for (i = 0; i < ctx->num_buffers; i++) {
-@@ -464,6 +405,33 @@ static int v4l2_release_buffers(V4L2Context* ctx)
+@@ -464,6 +405,41 @@ static int v4l2_release_buffers(V4L2Context* ctx)
          }
      }
  
@@ -368,6 +417,10 @@ index 7f5b378..f8d2088 100644
 +        v4l2_unmap_buffers(pool);
 +    av_freep(&pool->buffers);
 +    av_buffer_unref(&pool->drm_frames_ref);
++    if (pool->pool_lock_initialized) {
++        ff_mutex_destroy(&pool->pool_lock);
++        pool->pool_lock_initialized = 0;
++    }
 +}
 +
 +static int v4l2_release_buffers(V4L2Context *ctx)
@@ -378,7 +431,11 @@ index 7f5b378..f8d2088 100644
 +    };
 +
 +    if (ctx->buffer_pool) {
-+        ctx->buffer_pool->streamon = 0;
++        V4L2Context *pool = ctx->buffer_pool;
++        ff_mutex_lock(&pool->pool_lock);
++        pool->retired = 1;
++        pool->streamon = 0;
++        ff_mutex_unlock(&pool->pool_lock);
 +        ff_refstruct_unref(&ctx->buffer_pool);
 +        ctx->buffers = NULL;
 +    } else {
@@ -388,16 +445,40 @@ index 7f5b378..f8d2088 100644
      return ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_REQBUFS, &req);
  }
  
-@@ -575,6 +543,8 @@ int ff_v4l2_context_set_status(V4L2Context* ctx, uint32_t cmd)
+@@ -570,11 +546,32 @@ int ff_v4l2_context_set_status(V4L2Context* ctx, uint32_t cmd)
+     int type = ctx->type;
+     int ret;
+ 
++    if (cmd == VIDIOC_STREAMOFF && ctx->buffer_pool) {
++        V4L2Context *pool = ctx->buffer_pool;
++        ff_mutex_lock(&pool->pool_lock);
++        pool->streamon = 0;
++        ret = ioctl(ctx_to_m2mctx(ctx)->fd, cmd, &type);
++        if (ret < 0) {
++            pool->streamon = ctx->streamon;
++            ff_mutex_unlock(&pool->pool_lock);
++            return AVERROR(errno);
++        }
++        ctx->streamon = 0;
++        ff_mutex_unlock(&pool->pool_lock);
++        return 0;
++    }
++
+     ret = ioctl(ctx_to_m2mctx(ctx)->fd, cmd, &type);
+     if (ret < 0)
          return AVERROR(errno);
  
      ctx->streamon = (cmd == VIDIOC_STREAMON);
-+    if (ctx->buffer_pool)
-+        ctx->buffer_pool->streamon = ctx->streamon;
++    if (ctx->buffer_pool) {
++        V4L2Context *pool = ctx->buffer_pool;
++        ff_mutex_lock(&pool->pool_lock);
++        pool->streamon = ctx->streamon;
++        ff_mutex_unlock(&pool->pool_lock);
++    }
  
      return 0;
  }
-@@ -587,8 +557,10 @@ int ff_v4l2_context_enqueue_frame(V4L2Context* ctx, const AVFrame* frame)
+@@ -587,8 +584,10 @@ int ff_v4l2_context_enqueue_frame(V4L2Context* ctx, const AVFrame* frame)
  
      if (!frame) {
          ret = v4l2_stop_encode(ctx);
@@ -409,7 +490,7 @@ index 7f5b378..f8d2088 100644
          s->draining= 1;
          return 0;
      }
-@@ -612,8 +584,10 @@ int ff_v4l2_context_enqueue_packet(V4L2Context* ctx, const AVPacket* pkt)
+@@ -612,8 +611,10 @@ int ff_v4l2_context_enqueue_packet(V4L2Context* ctx, const AVPacket* pkt)
  
      if (!pkt->size) {
          ret = v4l2_stop_decode(ctx);
@@ -421,7 +502,7 @@ index 7f5b378..f8d2088 100644
          s->draining = 1;
          return 0;
      }
-@@ -640,6 +614,8 @@ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+@@ -640,6 +641,8 @@ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
       */
      avbuf = v4l2_dequeue_v4l2buf(ctx, timeout);
      if (!avbuf) {
@@ -430,7 +511,7 @@ index 7f5b378..f8d2088 100644
          if (ctx->done)
              return AVERROR_EOF;
  
-@@ -660,6 +636,8 @@ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt)
+@@ -660,6 +663,8 @@ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt)
       */
      avbuf = v4l2_dequeue_v4l2buf(ctx, -1);
      if (!avbuf) {
@@ -439,7 +520,7 @@ index 7f5b378..f8d2088 100644
          if (ctx->done)
              return AVERROR_EOF;
  
-@@ -750,8 +728,24 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -750,8 +755,27 @@ int ff_v4l2_context_init(V4L2Context* ctx)
          return AVERROR(ENOMEM);
      }
  
@@ -451,6 +532,9 @@ index 7f5b378..f8d2088 100644
 +            goto error;
 +        }
 +        *pool = *ctx;
++        ff_mutex_init(&pool->pool_lock, NULL);
++        pool->pool_lock_initialized = 1;
++        pool->retired = 0;
 +        pool->buffer_pool = pool;
 +        pool->drm_frames_ref = ctx->drm_frames_ref ? av_buffer_ref(ctx->drm_frames_ref) : NULL;
 +        ctx->buffer_pool = pool;
@@ -466,10 +550,18 @@ index 7f5b378..f8d2088 100644
          if (ret < 0) {
              av_log(logger(ctx), AV_LOG_ERROR, "%s buffer[%d] initialization (%s)\n", ctx->name, i, av_err2str(ret));
 diff --git a/libavcodec/v4l2_context.h b/libavcodec/v4l2_context.h
-index 592fc3b..40d40c6 100644
+index 8a185c2..b59a74a 100644
 --- a/libavcodec/v4l2_context.h
 +++ b/libavcodec/v4l2_context.h
-@@ -92,8 +92,13 @@ typedef struct V4L2Context {
+@@ -30,6 +30,7 @@
+ #include "libavutil/pixfmt.h"
+ #include "libavutil/frame.h"
+ #include "libavutil/rational.h"
++#include "libavutil/thread.h"
+ #include "codec_id.h"
+ #include "packet.h"
+ #include "v4l2_buffers.h"
+@@ -92,8 +93,17 @@ typedef struct V4L2Context {
       *  by the V4L2 kernel driver: once set the context has to be exited.
       */
      int done;
@@ -478,13 +570,17 @@ index 592fc3b..40d40c6 100644
      int wait_for_source_change;
 +    int source_change_pending;
 +
++    AVMutex pool_lock;
++    int pool_lock_initialized;
++    int retired;
++
 +    struct V4L2m2mContext *owner;
 +    struct V4L2Context *buffer_pool; /* RefStruct reference; weak inside the pool. */
  
      AVBufferRef *drm_frames_ref;
  
 diff --git a/libavcodec/v4l2_m2m.c b/libavcodec/v4l2_m2m.c
-index 07c7500..59865a5 100644
+index 15415cf..387b39c 100644
 --- a/libavcodec/v4l2_m2m.c
 +++ b/libavcodec/v4l2_m2m.c
 @@ -70,8 +70,6 @@ static int v4l2_prepare_contexts(V4L2m2mContext *s, int probe)
@@ -545,7 +641,7 @@ index 07c7500..59865a5 100644
  
      if (s->fd >= 0)
          close(s->fd);
-@@ -281,6 +274,7 @@ av_cold int ff_v4l2_m2m_codec_end(V4L2m2mPriv *priv)
+@@ -281,6 +274,7 @@ int ff_v4l2_m2m_codec_end(V4L2m2mPriv *priv)
  
      ff_v4l2_context_release(&s->output);
  
@@ -619,7 +715,7 @@ index cbbcbb9..50e803f 100644
  fail:
      av_packet_unref(&s->buf_pkt);
 diff --git a/libavcodec/v4l2_m2m_enc.c b/libavcodec/v4l2_m2m_enc.c
-index 93703cc..02d261f 100644
+index 5770e87..5bf723e 100644
 --- a/libavcodec/v4l2_m2m_enc.c
 +++ b/libavcodec/v4l2_m2m_enc.c
 @@ -218,6 +218,30 @@ static int v4l2_prepare_encoder(V4L2m2mContext *s)

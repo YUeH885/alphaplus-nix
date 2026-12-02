@@ -8,46 +8,58 @@ Hold an object reference for each queued report so closing a client cannot
 free the sensor before the signal runs.
 
 diff --git a/src/libssc-common-private.h b/src/libssc-common-private.h
-index e427c11..b6264df 100644
+index e427c11..6aa83d5 100644
 --- a/src/libssc-common-private.h
 +++ b/src/libssc-common-private.h
-@@ -73,6 +73,7 @@
+@@ -73,8 +73,8 @@
  #define SSC_STREAM_TYPE_ON_CHANGE			1
  
  typedef struct {
 +	GMainContext *context;
  	GMutex mutex;
- 	GCond condition;
+-	GCond condition;
  	GAsyncResult *result;
+ 	gboolean finished;
+ 	GObject *object;
 diff --git a/src/libssc-common.c b/src/libssc-common.c
-index 3648f47..2a4e20c 100644
+index 3648f47..92636b3 100644
 --- a/src/libssc-common.c
 +++ b/src/libssc-common.c
-@@ -42,6 +42,7 @@ ssc_common_dump_protobuf (GArray *protobuf)
+@@ -42,8 +42,8 @@ ssc_common_dump_protobuf (GArray *protobuf)
  
  void
  ssc_common_init_sync_context (SyncContext *ctx) {
 +	ctx->context = g_main_context_ref_thread_default ();
  	g_mutex_init (&ctx->mutex);
- 	g_cond_init (&ctx->condition);
+-	g_cond_init (&ctx->condition);
  	ctx->finished = FALSE;
-@@ -53,7 +54,7 @@ ssc_common_wait_sync_context (SyncContext *ctx) {
+ 	ctx->result = NULL;
+ }
+@@ -53,7 +53,7 @@ ssc_common_wait_sync_context (SyncContext *ctx) {
  	g_mutex_lock (&ctx->mutex);
  	while (!ctx->finished) {
  		g_mutex_unlock (&ctx->mutex);
 -		g_main_context_iteration (g_main_context_default (), FALSE);
-+		g_main_context_iteration (ctx->context, FALSE);
++		g_main_context_iteration (ctx->context, TRUE);
  		g_mutex_lock (&ctx->mutex);
  	}
  	g_mutex_unlock (&ctx->mutex);
-@@ -73,6 +74,7 @@ ssc_common_callback_sync_context (GObject *source, GAsyncResult *result, gpointe
+@@ -67,13 +67,13 @@ ssc_common_callback_sync_context (GObject *source, GAsyncResult *result, gpointe
+ 	g_mutex_lock (&ctx->mutex);
+ 	ctx->result = g_object_ref (result);
+ 	ctx->finished = TRUE;
+-	g_cond_signal (&ctx->condition);
+ 	g_mutex_unlock (&ctx->mutex);
++	g_main_context_wakeup (ctx->context);
+ }
  
  void
  ssc_common_clear_sync_context (SyncContext *ctx) {
 +	g_main_context_unref (ctx->context);
  	g_mutex_clear (&ctx->mutex);
- 	g_cond_clear (&ctx->condition);
+-	g_cond_clear (&ctx->condition);
  	g_object_unref (ctx->result);
+ }
 diff --git a/src/libssc-sensor-accelerometer.c b/src/libssc-sensor-accelerometer.c
 index a4102ea..f0cd197 100644
 --- a/src/libssc-sensor-accelerometer.c
@@ -282,7 +294,7 @@ index e42544a..1c69a1c 100644
  	}
  }
 diff --git a/src/libssc-sensor.c b/src/libssc-sensor.c
-index 6ecc437..2c2d20c 100644
+index 6ecc437..5b69831 100644
 --- a/src/libssc-sensor.c
 +++ b/src/libssc-sensor.c
 @@ -21,6 +21,7 @@
@@ -293,7 +305,78 @@ index 6ecc437..2c2d20c 100644
  
  #define MAX_RETRIES 100
  #define SENSOR_SERVICE_TIMEOUT_S 30
-@@ -62,7 +63,7 @@ typedef struct _SSCSensorPrivate {
+@@ -43,9 +44,69 @@ static GParamSpec *properties[N_PROPERTIES];
+ 
+ typedef struct {
+ 	GTask *task;
+-	SSCSensor *sensor;
++	GWeakRef sensor_weak;
++	GMainContext *context;
+ } ReportReceivedContext;
+ 
++typedef struct {
++	ReportReceivedContext *ctx;
++	SSCClient *client;
++	guint32 msg_id;
++	guint64 uid_high;
++	guint64 uid_low;
++	GArray *buf;
++} QueuedReport;
++
++static void
++report_context_free (gpointer data)
++{
++	ReportReceivedContext *ctx = data;
++
++	g_clear_object (&ctx->task);
++	g_weak_ref_clear (&ctx->sensor_weak);
++	g_clear_pointer (&ctx->context, g_main_context_unref);
++}
++
++static ReportReceivedContext *
++report_context_new (SSCSensor *sensor, GTask *task)
++{
++	ReportReceivedContext *ctx = g_atomic_rc_box_new0 (ReportReceivedContext);
++
++	ctx->task = task;
++	g_weak_ref_init (&ctx->sensor_weak, sensor);
++	ctx->context = g_main_context_ref (ssc_sensor_get_context (sensor));
++	return ctx;
++}
++
++static ReportReceivedContext *
++report_context_ref (ReportReceivedContext *ctx)
++{
++	return g_atomic_rc_box_acquire (ctx);
++}
++
++static void
++report_context_unref (gpointer data)
++{
++	g_atomic_rc_box_release_full (data, report_context_free);
++}
++
++static void
++report_context_closure_notify (gpointer data, GClosure *closure G_GNUC_UNUSED)
++{
++	report_context_unref (data);
++}
++
++static void
++queued_report_free (gpointer data)
++{
++	QueuedReport *queued = data;
++
++	report_context_unref (queued->ctx);
++	g_clear_object (&queued->client);
++	g_clear_pointer (&queued->buf, g_array_unref);
++	g_slice_free (QueuedReport, queued);
++}
++
+ typedef struct _SSCSensorPrivate {
+ 	guint64 uid_low;
+ 	guint64 uid_high;
+@@ -62,7 +123,7 @@ typedef struct _SSCSensorPrivate {
  	gboolean attr_populated;
  	gboolean service_available;
  	guint service_retries;
@@ -302,7 +385,7 @@ index 6ecc437..2c2d20c 100644
  } SSCSensorPrivate;
  
  static void async_initable_iface_init (GAsyncInitableIface *iface);
-@@ -71,13 +72,22 @@ G_DEFINE_TYPE_WITH_CODE (SSCSensor, ssc_sensor, G_TYPE_OBJECT,
+@@ -71,13 +132,22 @@ G_DEFINE_TYPE_WITH_CODE (SSCSensor, ssc_sensor, G_TYPE_OBJECT,
  			 G_ADD_PRIVATE (SSCSensor)
  			 G_IMPLEMENT_INTERFACE (G_TYPE_ASYNC_INITABLE, async_initable_iface_init))
  
@@ -326,16 +409,86 @@ index 6ecc437..2c2d20c 100644
  sensor_service_discovery_timeout (gpointer user_data);
  
  static void
-@@ -305,7 +315,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+@@ -236,15 +306,16 @@ sensor_open (SSCSensor *self, GCancellable *cancellable, GAsyncReadyCallback cal
+ 	} else
+ 		g_assert_not_reached ();
+ 
+-	ctx = g_slice_new (ReportReceivedContext);
+-	ctx->task = task;
+-	ctx->sensor = self;
++	ctx = report_context_new (self, task);
+ 
+ 	/* Start listening for report signals */
+-	priv->report_id = g_signal_connect (priv->client,
++	g_clear_signal_handler (&priv->report_id, priv->client);
++	priv->report_id = g_signal_connect_data (priv->client,
+ 			"report",
+ 			G_CALLBACK (report_received),
+-			ctx);
++			ctx,
++			report_context_closure_notify,
++			0);
+ 
+ 	ssc_client_send (priv->client,
+ 			 priv->uid_high,
+@@ -273,19 +344,29 @@ ssc_sensor_open (SSCSensor *self, GCancellable *cancellable, GAsyncReadyCallback
+ 
+ /*****************************************************************************/
+ 
+-static void
+-report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_low, GArray *buf, gpointer user_data)
++static gboolean
++handle_queued_report (gpointer user_data)
+ {
++	QueuedReport *queued = user_data;
++	ReportReceivedContext *ctx = queued->ctx;
++	SSCClient *self = queued->client;
++	guint32 msg_id = queued->msg_id;
++	guint64 uid_high = queued->uid_high;
++	guint64 uid_low = queued->uid_low;
++	GArray *buf = queued->buf;
++	g_autoptr (SSCSensor) sensor = g_weak_ref_get (&ctx->sensor_weak);
+ 	SscSuidResponse *suid_msg = NULL;
+ 	SscAttrResponse *attr_msg = NULL;
+ 	SscConfigResponse *config_msg = NULL;
+ 	SSCSensorPrivate *priv = NULL;
+-	ReportReceivedContext *ctx = user_data;
+ 	gboolean attributes_populated = FALSE;
+ 	gboolean mount_matrix_attribute_populated = FALSE;
+ 	GError *error = NULL;
+ 
+-	priv = ssc_sensor_get_instance_private (ctx->sensor);
++	if (!sensor || !ctx->task || g_task_get_completed (ctx->task))
++		return G_SOURCE_REMOVE;
++
++	priv = ssc_sensor_get_instance_private (sensor);
+ 
+ 
+ 	/* Discover response */
+@@ -295,7 +376,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 		if (suid_msg == NULL)
+ 		{
+ 			g_warning ("Failed to unpack SUID Discover message");
+-			return;
++			return G_SOURCE_REMOVE;
+ 		}
+ 
+ 		/* Intercept requests for service discovery first */
+@@ -305,10 +386,10 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
  			ssc_suid_response__free_unpacked (suid_msg, NULL);
  			g_debug ("'registry' sensor available, discovering sensor now");
  
 -			g_clear_handle_id (&priv->discovery_timeout_id, g_source_remove);
 +			clear_discovery_timeout (priv);
  
- 			discover(ctx->sensor, ctx->task);
- 			return;
-@@ -318,7 +328,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+-			discover(ctx->sensor, ctx->task);
+-			return;
++			discover (sensor, ctx->task);
++			return G_SOURCE_REMOVE;
+ 		}
+ 
+ 		if (!priv->service_available) {
+@@ -318,27 +399,26 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
  			/* Fail to discover when service is not available after 100s */
  			if (priv->service_retries >= MAX_RETRIES) {
  				g_clear_signal_handler (&priv->report_id, self);
@@ -344,7 +497,42 @@ index 6ecc437..2c2d20c 100644
  
  				g_set_error (&error, ssc_sensor_error_quark(), SSC_SENSOR_ERROR_NO_SERVICE,
  					     "Sensor service unavailable");
-@@ -359,7 +369,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 				g_warning ("'registry' sensor unavailable, is hexagonrpcd running?");
+ 				g_task_return_error (ctx->task, error);
+ 				g_clear_object (&ctx->task);
+-				g_slice_free (ReportReceivedContext, ctx);
+-				return;
++				return G_SOURCE_REMOVE;
+ 			}
+ 
+ 			g_usleep(1 * G_USEC_PER_SEC);
+ 			g_debug ("'registry' sensor unavailable, retrying... (%d/%d)", priv->service_retries, MAX_RETRIES);
+-			wait_for_sensor_service (ctx->sensor, ctx->task);
+-			return;
++			wait_for_sensor_service (sensor, ctx->task);
++			return G_SOURCE_REMOVE;
+ 		}
+ 
+ 		/* Ignore if data type does not match due to concurrency */
+ 		if (g_strcmp0 (suid_msg->data_type, priv->data_type) != 0) {
+ 			ssc_suid_response__free_unpacked (suid_msg, NULL);
+-			return;
++			return G_SOURCE_REMOVE;
+ 		}
+ 
+ 		/* Only default sensor for data type is reported */
+@@ -350,22 +430,21 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 			ssc_suid_response__free_unpacked (suid_msg, NULL);
+ 
+ 			/* Sensor discovered, populate attributes */
+-			attribute (ctx->sensor, ctx->task);
++			attribute (sensor, ctx->task);
+ 
+-			return;
++			return G_SOURCE_REMOVE;
+ 		/* No sensor available for specified data type, complete task */
+ 		} else {
+ 			g_debug ("No '%s' sensor available", priv->data_type);
  			ssc_suid_response__free_unpacked (suid_msg, NULL);
  
  			g_clear_signal_handler (&priv->report_id, self);
@@ -353,7 +541,23 @@ index 6ecc437..2c2d20c 100644
  
  			g_task_return_boolean (ctx->task, FALSE);
  			g_clear_object (&ctx->task);
-@@ -448,7 +458,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+-			g_slice_free (ReportReceivedContext, ctx);
+ 
+-			return;
++			return G_SOURCE_REMOVE;
+ 		}
+ 	/* Attributes populating response */
+ 	} else if (uid_high == priv->uid_high && uid_low == priv->uid_low && msg_id == SSC_MSG_RESPONSE_GET_ATTRIBUTES) {
+@@ -373,7 +452,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 
+ 		if (attr_msg == NULL) {
+ 			g_warning ("Failed to unpack SUID Attributes message");
+-			return;
++			return G_SOURCE_REMOVE;
+ 		}
+ 
+ 		for (gsize i = 0; i < attr_msg->n_attr; i++) {
+@@ -448,14 +527,13 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
  		/* Sensor initialized, complete task and stop listening */
  		if (ctx->task) {
  			g_clear_signal_handler (&priv->report_id, self);
@@ -361,8 +565,25 @@ index 6ecc437..2c2d20c 100644
 +			clear_discovery_timeout (priv);
  			g_task_return_boolean (ctx->task, attributes_populated);
  			g_clear_object (&ctx->task);
- 			g_slice_free (ReportReceivedContext, ctx);
-@@ -476,7 +486,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+-			g_slice_free (ReportReceivedContext, ctx);
+ 		}
+ 
+ 		ssc_attr_response__free_unpacked (attr_msg, NULL);
+-		return;
++		return G_SOURCE_REMOVE;
+ 	/*
+ 	 * Sensor is enabled when a configuration update is received.
+ 	 * Since some sensors do not emit a configuration update,
+@@ -466,7 +544,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 
+ 		if (config_msg == NULL) {
+ 			g_warning ("Failed to unpack SUID Configuration message");
+-			return;
++			return G_SOURCE_REMOVE;
+ 		}
+ 
+ 		g_debug ("Configuration updated for '%s' sensor (%" G_GUINT64_FORMAT "%" G_GUINT64_FORMAT ")", priv->data_type, priv->uid_high, priv->uid_low);
+@@ -476,14 +554,13 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
  		/* Configuration updated, complete task and stop listening */
  		if (ctx->task) {
  			g_clear_signal_handler (&priv->report_id, self);
@@ -370,8 +591,16 @@ index 6ecc437..2c2d20c 100644
 +			clear_discovery_timeout (priv);
  			g_task_return_boolean (ctx->task, TRUE);
  			g_clear_object (&ctx->task);
- 			g_slice_free (ReportReceivedContext, ctx);
-@@ -495,7 +505,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+-			g_slice_free (ReportReceivedContext, ctx);
+ 		}
+ 
+ 		ssc_config_response__free_unpacked (config_msg, NULL);
+-		return;
++		return G_SOURCE_REMOVE;
+ 	/*
+ 	 * Some sensors do not emit a configuration update when they are enabled such as the Rotation Vector sensor.
+ 	 * Assume they are enabled when a measurement is received.
+@@ -495,12 +572,38 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
  
  		if (ctx->task) {
  			g_clear_signal_handler (&priv->report_id, self);
@@ -379,8 +608,40 @@ index 6ecc437..2c2d20c 100644
 +			clear_discovery_timeout (priv);
  			g_task_return_boolean (ctx->task, TRUE);
  			g_clear_object (&ctx->task);
- 			g_slice_free (ReportReceivedContext, ctx);
-@@ -602,15 +612,14 @@ discover (SSCSensor *self, GTask *task)
+-			g_slice_free (ReportReceivedContext, ctx);
+ 		}
+ 	}
++
++	return G_SOURCE_REMOVE;
++}
++
++static void
++report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_low, GArray *buf, gpointer user_data)
++{
++	ReportReceivedContext *ctx = user_data;
++	QueuedReport *queued = g_slice_new0 (QueuedReport);
++	GSource *source = g_idle_source_new ();
++
++	queued->ctx = report_context_ref (ctx);
++	queued->client = g_object_ref (self);
++	queued->msg_id = msg_id;
++	queued->uid_high = uid_high;
++	queued->uid_low = uid_low;
++	if (buf) {
++		/* SSCClient frees buf->data via g_array_free(buf, TRUE) right after emitting "report". */
++		queued->buf = g_array_sized_new (FALSE, FALSE, 1, buf->len);
++		if (buf->len > 0)
++			g_array_append_vals (queued->buf, buf->data, buf->len);
++	}
++
++	/* Serialize state machine transitions onto the sensor's GMainContext thread. */
++	g_source_set_callback (source, handle_queued_report, queued, queued_report_free);
++	g_source_attach (source, ctx->context);
++	g_source_unref (source);
+ }
+ 
+ /*****************************************************************************/
+@@ -602,15 +700,19 @@ discover (SSCSensor *self, GTask *task)
  
  /*****************************************************************************/
  
@@ -389,46 +650,87 @@ index 6ecc437..2c2d20c 100644
  sensor_service_discovery_timeout (gpointer user_data)
  {
  	ReportReceivedContext *ctx = user_data;
- 	SSCSensorPrivate *priv = ssc_sensor_get_instance_private (ctx->sensor);
+-	SSCSensorPrivate *priv = ssc_sensor_get_instance_private (ctx->sensor);
++	g_autoptr (SSCSensor) sensor = g_weak_ref_get (&ctx->sensor_weak);
++	SSCSensorPrivate *priv = NULL;
  	GError *error = NULL;
  
 -	g_return_if_fail (priv->discovery_timeout_id);
 -	priv->discovery_timeout_id = 0;
++	if (!sensor || !ctx->task || g_task_get_completed (ctx->task))
++		return G_SOURCE_REMOVE;
++
++	priv = ssc_sensor_get_instance_private (sensor);
 +	g_clear_pointer (&priv->discovery_timeout, g_source_unref);
  
  	g_clear_signal_handler (&priv->report_id, priv->client);
  
-@@ -621,6 +630,7 @@ sensor_service_discovery_timeout (gpointer user_data)
+@@ -620,7 +722,7 @@ sensor_service_discovery_timeout (gpointer user_data)
+ 		   SENSOR_SERVICE_TIMEOUT_S);
  	g_task_return_error (ctx->task, error);
  	g_clear_object (&ctx->task);
- 	g_slice_free (ReportReceivedContext, ctx);
+-	g_slice_free (ReportReceivedContext, ctx);
 +	return G_SOURCE_REMOVE;
  }
  
  /*****************************************************************************/
-@@ -713,9 +723,9 @@ client_ready (SSCClient *client, GAsyncResult *result, gpointer user_data)
+@@ -700,22 +802,24 @@ client_ready (SSCClient *client, GAsyncResult *result, gpointer user_data)
+ 		return;
+ 	}
+ 
+-	ctx = g_slice_new (ReportReceivedContext);
+-	ctx->task = task;
+-	ctx->sensor = self;
++	ctx = report_context_new (self, task);
+ 
+ 	/* Start listening for report signals */
+-	priv->report_id = g_signal_connect (priv->client,
++	g_clear_signal_handler (&priv->report_id, priv->client);
++	priv->report_id = g_signal_connect_data (priv->client,
+ 			"report",
+ 			G_CALLBACK (report_received),
+-			ctx);
++			report_context_ref (ctx),
++			report_context_closure_notify,
++			0);
+ 
  	/* Wait for sensor service before discovering sensor */
  	priv->service_available = FALSE;
  	priv->service_retries = 0;
 -	priv->discovery_timeout_id = g_timeout_add_seconds_once (SENSOR_SERVICE_TIMEOUT_S,
 -								 sensor_service_discovery_timeout,
 -								 ctx);
++	clear_discovery_timeout (priv);
 +	priv->discovery_timeout = g_timeout_source_new_seconds (SENSOR_SERVICE_TIMEOUT_S);
-+	g_source_set_callback (priv->discovery_timeout, sensor_service_discovery_timeout, ctx, NULL);
++	g_source_set_callback (priv->discovery_timeout, sensor_service_discovery_timeout, ctx, report_context_unref);
 +	g_source_attach (priv->discovery_timeout, ssc_sensor_get_context (self));
  	wait_for_sensor_service (self, task);
  }
  
-@@ -819,7 +829,7 @@ sensor_dispose (GObject *object)
+@@ -819,16 +923,13 @@ sensor_dispose (GObject *object)
  	SSCSensor *self = SSC_SENSOR (object);
  	SSCSensorPrivate *priv = ssc_sensor_get_instance_private (self);
  
 -	g_clear_handle_id (&priv->discovery_timeout_id, g_source_remove);
+-
+-	if (priv->name)
+-		g_free (priv->name);
+-
+-	if (priv->vendor)
+-		g_free (priv->vendor);
++	if (priv->client)
++		g_clear_signal_handler (&priv->report_id, priv->client);
 +	clear_discovery_timeout (priv);
  
- 	if (priv->name)
- 		g_free (priv->name);
-@@ -939,6 +949,8 @@ ssc_sensor_init (SSCSensor *self)
+-	if (priv->data_type)
+-		g_free (priv->data_type);
++	g_clear_pointer (&priv->name, g_free);
++	g_clear_pointer (&priv->vendor, g_free);
++	g_clear_pointer (&priv->data_type, g_free);
+ 
+ 	g_clear_object (&priv->client);
+ }
+@@ -939,6 +1040,8 @@ ssc_sensor_init (SSCSensor *self)
  
  	priv = ssc_sensor_get_instance_private (self);
  

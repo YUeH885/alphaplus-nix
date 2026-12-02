@@ -1,14 +1,98 @@
 From: yuzu <yuzu23234@gmail.com>
-Subject: [PATCH] start sensors claimed during initial discovery
+Subject: [PATCH] start sensors claimed during initial discovery and broadcast availability
 
-SSC discovery runs a nested main loop. Clients can claim a sensor while
-its driver is still being discovered or opened. Allocate per-type state
-before exporting D-Bus, start existing claims when the initial device is
-opened, and use the same start path for hotplug. Only poll opened devices.
+SSC discovery runs a nested main loop. Clients can claim a sensor or query
+Properties.GetAll while drivers are still being discovered or opened. Allocate
+per-type state before exporting D-Bus, start existing claims when the initial
+device is opened, use the same start path for hotplug, only poll opened
+devices, and broadcast sensor availability property changes so unclaimed
+watchers see sensors once initial discovery or hotplug completes.
 
---- a/src/iio-sensor-proxy.c
-+++ b/src/iio-sensor-proxy.c
-@@ -522,7 +522,7 @@
+--- a/src/iio-sensor-proxy.c	2026-12-02 14:06:46.343916582 +0800
++++ b/src/iio-sensor-proxy.c	2026-12-02 14:06:46.388948865 +0800
+@@ -337,6 +337,63 @@
+ }
+ 
+ static void
++send_availability_broadcast (SensorData     *data,
++			     PropertiesMask  mask)
++{
++	GVariantBuilder props_builder;
++	gboolean has_props = FALSE;
++	const char *path;
++	const char *iface;
++
++	g_variant_builder_init (&props_builder, G_VARIANT_TYPE ("a{sv}"));
++
++	if (mask & PROP_ALL) {
++		path = SENSOR_PROXY_DBUS_PATH;
++		iface = SENSOR_PROXY_IFACE_NAME;
++		if (mask & PROP_HAS_ACCELEROMETER) {
++			g_variant_builder_add (&props_builder, "{sv}", "HasAccelerometer",
++					       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_ACCEL)));
++			has_props = TRUE;
++		}
++		if (mask & PROP_HAS_AMBIENT_LIGHT) {
++			g_variant_builder_add (&props_builder, "{sv}", "HasAmbientLight",
++					       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_LIGHT)));
++			g_variant_builder_add (&props_builder, "{sv}", "LightLevelUnit",
++					       g_variant_new_string (data->uses_lux ? "lux" : "vendor"));
++			has_props = TRUE;
++		}
++		if (mask & PROP_HAS_PROXIMITY) {
++			g_variant_builder_add (&props_builder, "{sv}", "HasProximity",
++					       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_PROXIMITY)));
++			has_props = TRUE;
++		}
++	} else {
++		path = SENSOR_PROXY_COMPASS_DBUS_PATH;
++		iface = SENSOR_PROXY_COMPASS_IFACE_NAME;
++		if (mask & PROP_HAS_COMPASS) {
++			g_variant_builder_add (&props_builder, "{sv}", "HasCompass",
++					       g_variant_new_boolean (driver_type_exists (data, DRIVER_TYPE_COMPASS)));
++			has_props = TRUE;
++		}
++	}
++
++	if (!has_props) {
++		g_variant_builder_clear (&props_builder);
++		return;
++	}
++
++	g_dbus_connection_emit_signal (data->connection,
++				       NULL,
++				       path,
++				       "org.freedesktop.DBus.Properties",
++				       "PropertiesChanged",
++				       g_variant_new ("(s@a{sv}@as)", iface,
++						      g_variant_builder_end (&props_builder),
++						      g_variant_new_strv (NULL, 0)),
++				       NULL);
++}
++
++static void
+ send_dbus_event (SensorData     *data,
+ 		 PropertiesMask  mask)
+ {
+@@ -371,6 +428,8 @@
+ 	while (g_hash_table_iter_next (&iter, &key, &value))
+ 		send_dbus_event_for_client (data, (const char *) key, GPOINTER_TO_UINT (value));
+ 	g_hash_table_destroy (ht);
++
++	send_availability_broadcast (data, mask);
+ }
+ 
+ static void
+@@ -423,7 +482,7 @@
+ 
+ 	g_hash_table_remove (ht, sender);
+ 
+-	if (driver_type_exists (data, driver_type) &&
++	if (DEVICE_FOR_TYPE(driver_type) != NULL &&
+ 	    g_hash_table_size (ht) == 0) {
+ 		SensorDevice *sensor_device = DEVICE_FOR_TYPE(driver_type);
+ 		driver_set_polling (sensor_device, FALSE);
+@@ -522,7 +581,7 @@
  							   NULL);
  		g_hash_table_insert (ht, g_strdup (sender), GUINT_TO_POINTER (watch_id));
  
@@ -17,7 +101,7 @@ opened, and use the same start path for hotplug. Only poll opened devices.
  			SensorDevice *sensor_device = DEVICE_FOR_TYPE(driver_type);
  
  			/* No other clients for this sensor? Start it */
-@@ -742,10 +742,23 @@
+@@ -742,12 +801,25 @@
  	/* Initialize DBus clients hash table before DBus is fully exposed */
  	data->client = g_udev_client_new (subsystems);
  
@@ -28,8 +112,8 @@ opened, and use the same start path for hotplug. Only poll opened devices.
 +	}
  
  	data->connection = g_object_ref (connection);
-+}
-+
+ }
+ 
 +static gboolean
 +start_claimed_sensor (SensorData *data, DriverType type)
 +{
@@ -39,19 +123,21 @@ opened, and use the same start path for hotplug. Only poll opened devices.
 +	data->sensor_startup_dbus_event_delayed[type] = TRUE;
 +	driver_set_polling (DEVICE_FOR_TYPE(type), TRUE);
 +	return TRUE;
- }
- 
++}
++
  static void
-@@ -764,8 +777,6 @@
- 
+ name_acquired_handler (GDBusConnection *connection,
+ 		       const gchar     *name,
+@@ -765,8 +837,6 @@
  	for (i = 0; i < NUM_SENSOR_TYPES; i++) {
  		SensorDevice *sensor_device;
--
--		data->sensor_startup_dbus_invocations_delayed[i] = g_ptr_array_new ();
  
+-		data->sensor_startup_dbus_invocations_delayed[i] = g_ptr_array_new ();
+-
  		if (!driver_type_exists (data, i))
  			continue;
-@@ -779,6 +790,7 @@
+ 
+@@ -779,6 +849,7 @@
  		}
  
  		DEVICE_FOR_TYPE(i) = sensor_device;
@@ -59,7 +145,7 @@ opened, and use the same start path for hotplug. Only poll opened devices.
  	}
  
  	if (!any_sensors_left (data))
-@@ -1093,28 +1105,13 @@
+@@ -1093,28 +1164,13 @@
  					driver_type_to_callback_func (driver->type), data);
  
  				if (sensor_device) {
@@ -89,14 +175,3 @@ opened, and use the same start path for hotplug. Only poll opened devices.
  				}
  				break;
  			}
---- a/src/iio-sensor-proxy.c
-+++ b/src/iio-sensor-proxy.c
-@@ -423,7 +423,7 @@
- 
- 	g_hash_table_remove (ht, sender);
- 
--	if (driver_type_exists (data, driver_type) &&
-+	if (DEVICE_FOR_TYPE(driver_type) != NULL &&
- 	    g_hash_table_size (ht) == 0) {
- 		SensorDevice *sensor_device = DEVICE_FOR_TYPE(driver_type);
- 		driver_set_polling (sensor_device, FALSE);

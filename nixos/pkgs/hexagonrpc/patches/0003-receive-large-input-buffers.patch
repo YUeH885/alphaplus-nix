@@ -57,7 +57,7 @@ index 3b32cf6..2aa29bc 100644
  int inbuf_decode(struct fastrpc_decoder_context *ctx, size_t len, const void *src);
  
 diff --git a/hexagonrpcd/listener.c b/hexagonrpcd/listener.c
-index 932c54d..374303e 100644
+index 932c54d..a5b71a1 100644
 --- a/hexagonrpcd/listener.c
 +++ b/hexagonrpcd/listener.c
 @@ -20,6 +20,7 @@
@@ -103,7 +103,7 @@ index 932c54d..374303e 100644
  	if (ret) {
  		if (ret == -1)
  			perror("Could not fetch next FastRPC message");
-@@ -174,10 +183,25 @@ static int return_for_next_invoke(int fd,
+@@ -174,10 +183,34 @@ static int return_for_next_invoke(int fd,
  		goto err_free_outbufs;
  	}
  
@@ -112,9 +112,16 @@ index 932c54d..374303e 100644
 -		ret = -1;
 -		goto err_free_outbufs;
 +	if (inbufs_len > sizeof(initial)) {
++		const uint32_t max_inbufs_len = 16u * 1024u * 1024u;
 +		uint32_t required;
 +
-+		inbufs = malloc(inbufs_len);
++		if (inbufs_len > max_inbufs_len) {
++			fprintf(stderr, "Input buffer length %u exceeds limit %u\n",
++				inbufs_len, max_inbufs_len);
++			ret = -1;
++			goto err_free_outbufs;
++		}
++		inbufs = calloc(1, inbufs_len);
 +		if (!inbufs) {
 +			ret = -1;
 +			goto err_free_outbufs;
@@ -125,15 +132,17 @@ index 932c54d..374303e 100644
 +					       inbufs + sizeof(initial));
 +		if (ret)
 +			goto err_free_outbufs;
-+		if (required > inbufs_len) {
-+			fprintf(stderr, "Input buffer grew during retrieval\n");
++		if (required < sizeof(initial) || required > inbufs_len) {
++			fprintf(stderr, "Unexpected input buffer size %u (allocated %u)\n",
++				required, inbufs_len);
 +			ret = -1;
 +			goto err_free_outbufs;
 +		}
++		inbufs_len = required;
  	}
  
  	ctx = inbuf_decode_start(*sc);
-@@ -200,8 +224,12 @@ static int return_for_next_invoke(int fd,
+@@ -200,8 +233,12 @@ static int return_for_next_invoke(int fd,
  	}
  
  	*decoded = inbuf_decode_finish(ctx);

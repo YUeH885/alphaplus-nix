@@ -34,6 +34,8 @@ stdenv.mkDerivation {
     pkg-config
   ];
 
+  doCheck = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+
   meta = with lib; {
     description = "FastRPC userspace daemon and client libraries for Qualcomm Hexagon DSP";
     homepage = "https://github.com/linux-msm/hexagonrpc";

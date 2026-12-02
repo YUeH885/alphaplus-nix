@@ -1,126 +1,11 @@
---- a/libavcodec/v4l2_fmt.c
-+++ b/libavcodec/v4l2_fmt.c
-@@ -51,6 +51,9 @@
-     { AV_FMT(YUV410P),     AV_CODEC(RAWVIDEO),    V4L2_FMT(YUV410) },
-     { AV_FMT(YUV410P),     AV_CODEC(RAWVIDEO),    V4L2_FMT(YVU410) },
-     { AV_FMT(NV12),        AV_CODEC(RAWVIDEO),    V4L2_FMT(NV12) },
-+#ifdef V4L2_PIX_FMT_P010
-+    { AV_FMT(P010LE),      AV_CODEC(RAWVIDEO),    V4L2_FMT(P010) },
-+#endif
-     { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(MJPEG) },
-     { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(JPEG) },
- #ifdef V4L2_PIX_FMT_SRGGB8
---- a/libavcodec/v4l2_context.h
-+++ b/libavcodec/v4l2_context.h
-@@ -93,6 +93,10 @@
-      */
-     int done;
-
-+    int wait_for_source_change;
-+
-+    AVBufferRef *drm_frames_ref;
-+
- } V4L2Context;
-
- /**
---- a/libavcodec/v4l2_context.c
-+++ b/libavcodec/v4l2_context.c
-@@ -201,6 +201,12 @@
-         return 0;
-     }
-
-+    s->capture.wait_for_source_change = 0;
-+    if (!s->capture.buffers) {
-+        s->capture.format = cap_fmt;
-+        return 1;
-+    }
-+
-     if (v4l2_resolution_changed(&s->capture, &cap_fmt)) {
-         s->capture.height = v4l2_get_height(&cap_fmt);
-         s->capture.width = v4l2_get_width(&cap_fmt);
-@@ -291,14 +297,8 @@
-     }
-
-     /* if we are draining and there are no more capture buffers queued in the driver we are done */
--    if (!V4L2_TYPE_IS_OUTPUT(ctx->type) && ctx_to_m2mctx(ctx)->draining) {
-+    if (!V4L2_TYPE_IS_OUTPUT(ctx->type) && ctx_to_m2mctx(ctx)->draining && ctx->buffers) {
-         for (i = 0; i < ctx->num_buffers; i++) {
--            /* capture buffer initialization happens during decode hence
--             * detection happens at runtime
--             */
--            if (!ctx->buffers)
--                break;
--
-             if (ctx->buffers[i].status == V4L2BUF_IN_DRIVER)
-                 goto start;
-         }
-@@ -453,6 +453,9 @@
-     for (i = 0; i < ctx->num_buffers; i++) {
-         V4L2Buffer *buffer = &ctx->buffers[i];
-
-+        for (j = 0; j < buffer->drm_desc.nb_objects; j++)
-+            close(buffer->drm_desc.objects[j].fd);
-+
-         for (j = 0; j < buffer->num_planes; j++) {
-             struct V4L2Plane_info *p = &buffer->plane_info[j];
-             if (p->mm_addr && p->length)
-@@ -499,8 +502,10 @@
-
-     if (pixfmt != AV_PIX_FMT_NONE) {
-         ret = v4l2_try_raw_format(ctx, pixfmt);
--        if (!ret)
-+        if (!ret) {
-+            *p = pixfmt;
-             return 0;
-+        }
-     }
-
-     for (;;) {
-@@ -700,6 +705,7 @@
- {
-     int ret;
-
-+    av_buffer_unref(&ctx->drm_frames_ref);
-     if (!ctx->buffers)
-         return;
-
-@@ -722,8 +728,10 @@
-     }
-
-     ret = ioctl(s->fd, VIDIOC_G_FMT, &ctx->format);
--    if (ret)
-+    if (ret) {
-         av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_G_FMT failed\n", ctx->name);
-+        return AVERROR(errno);
-+    }
-
-     memset(&req, 0, sizeof(req));
-     req.count = ctx->num_buffers;
---- a/libavcodec/v4l2_buffers.h
-+++ b/libavcodec/v4l2_buffers.h
-@@ -29,6 +29,7 @@
- #include <linux/videodev2.h>
-
- #include "libavutil/frame.h"
-+#include "libavutil/hwcontext_drm.h"
- #include "packet.h"
-
- enum V4L2Buffer_status {
-@@ -59,6 +60,8 @@
-
-     int num_planes;
-
-+    AVDRMFrameDescriptor drm_desc;
-+
-     /* the v4l2_buffer buf.m.planes pointer uses the planes[] mem */
-     struct v4l2_buffer buf;
-     struct v4l2_plane planes[VIDEO_MAX_PLANES];
+diff --git a/libavcodec/v4l2_buffers.c b/libavcodec/v4l2_buffers.c
+index 23474ee..84eacaa 100644
 --- a/libavcodec/v4l2_buffers.c
 +++ b/libavcodec/v4l2_buffers.c
 @@ -21,12 +21,17 @@
   * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
   */
-
+ 
 +#define _GNU_SOURCE
 +#include "config.h"
  #include <linux/videodev2.h>
@@ -133,9 +18,9 @@
 +#include <drm_fourcc.h>
 +#endif
  #include "libavcodec/avcodec.h"
- #include "libavutil/attributes.h"
  #include "libavutil/pixdesc.h"
-@@ -338,6 +343,7 @@
+ #include "refstruct.h"
+@@ -314,6 +319,7 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
      switch (avbuf->context->av_pix_fmt) {
      case AV_PIX_FMT_NV12:
      case AV_PIX_FMT_NV21:
@@ -143,24 +28,29 @@
          if (avbuf->num_planes > 1)
              break;
          frame->linesize[1] = avbuf->plane_info[0].bytesperline;
-@@ -360,6 +366,24 @@
+@@ -336,6 +342,29 @@ static int v4l2_buffer_buf_to_swframe(AVFrame *frame, V4L2Buffer *avbuf)
      return 0;
  }
-
+ 
 +static int v4l2_buffer_buf_to_drmframe(AVFrame *frame, V4L2Buffer *avbuf)
 +{
++    AVBufferRef *hw_frames_ctx = av_buffer_ref(avbuf->context->drm_frames_ref);
++
++    if (!hw_frames_ctx)
++        return AVERROR(ENOMEM);
++
 +    frame->buf[0] = av_buffer_create((uint8_t *)&avbuf->drm_desc,
 +                                   sizeof(avbuf->drm_desc),
 +                                   v4l2_free_buffer, avbuf, AV_BUFFER_FLAG_READONLY);
-+    if (!frame->buf[0])
++    if (!frame->buf[0]) {
++        av_buffer_unref(&hw_frames_ctx);
 +        return AVERROR(ENOMEM);
++    }
 +
 +    v4l2_buf_increase_ref(avbuf);
 +    frame->format = AV_PIX_FMT_DRM_PRIME;
 +    frame->data[0] = frame->buf[0]->data;
-+    frame->hw_frames_ctx = av_buffer_ref(avbuf->context->drm_frames_ref);
-+    if (!frame->hw_frames_ctx)
-+        return AVERROR(ENOMEM);
++    frame->hw_frames_ctx = hw_frames_ctx;
 +
 +    return 0;
 +}
@@ -168,9 +58,9 @@
  static int v4l2_buffer_swframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
  {
      int i, ret;
-@@ -445,7 +469,9 @@
+@@ -421,7 +450,9 @@ int ff_v4l2_buffer_buf_to_avframe(AVFrame *frame, V4L2Buffer *avbuf)
      av_frame_unref(frame);
-
+ 
      /* 1. get references to the actual data */
 -    ret = v4l2_buffer_buf_to_swframe(frame, avbuf);
 +    ret = avbuf->context->drm_frames_ref ?
@@ -178,11 +68,11 @@
 +          v4l2_buffer_buf_to_swframe(frame, avbuf);
      if (ret)
          return ret;
-
-@@ -515,6 +541,58 @@
+ 
+@@ -490,6 +521,58 @@ int ff_v4l2_buffer_avpkt_to_buf(const AVPacket *pkt, V4L2Buffer *out)
      return 0;
  }
-
+ 
 +#if CONFIG_LIBDRM
 +static int v4l2_buffer_export_dmabuf(V4L2Buffer *avbuf)
 +{
@@ -238,11 +128,15 @@
  int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
  {
      V4L2Context *ctx = avbuf->context;
-@@ -543,26 +621,36 @@
+@@ -518,26 +601,36 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
      } else
          avbuf->num_planes = 1;
-
+ 
 -    for (i = 0; i < avbuf->num_planes; i++) {
+-
+-        avbuf->plane_info[i].bytesperline = V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ?
+-            ctx->format.fmt.pix_mp.plane_fmt[i].bytesperline :
+-            ctx->format.fmt.pix.bytesperline;
 +    if (ctx->drm_frames_ref) {
 +#if CONFIG_LIBDRM
 +        ret = v4l2_buffer_export_dmabuf(avbuf);
@@ -251,22 +145,7 @@
 +#endif
 +    } else {
 +        for (i = 0; i < avbuf->num_planes; i++) {
-
--        avbuf->plane_info[i].bytesperline = V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ?
--            ctx->format.fmt.pix_mp.plane_fmt[i].bytesperline :
--            ctx->format.fmt.pix.bytesperline;
--
--        if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
--            avbuf->plane_info[i].length = avbuf->buf.m.planes[i].length;
--            avbuf->plane_info[i].mm_addr = mmap(NULL, avbuf->buf.m.planes[i].length,
--                                           PROT_READ | PROT_WRITE, MAP_SHARED,
--                                           buf_to_m2mctx(avbuf)->fd, avbuf->buf.m.planes[i].m.mem_offset);
--        } else {
--            avbuf->plane_info[i].length = avbuf->buf.length;
--            avbuf->plane_info[i].mm_addr = mmap(NULL, avbuf->buf.length,
--                                          PROT_READ | PROT_WRITE, MAP_SHARED,
--                                          buf_to_m2mctx(avbuf)->fd, avbuf->buf.m.offset);
--        }
++
 +            avbuf->plane_info[i].bytesperline = V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ?
 +                ctx->format.fmt.pix_mp.plane_fmt[i].bytesperline :
 +                ctx->format.fmt.pix.bytesperline;
@@ -282,22 +161,36 @@
 +                                              PROT_READ | PROT_WRITE, MAP_SHARED,
 +                                              buf_to_m2mctx(avbuf)->fd, avbuf->buf.m.offset);
 +            }
-
--        if (avbuf->plane_info[i].mm_addr == MAP_FAILED)
--            return AVERROR(ENOMEM);
+ 
+-        if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
+-            avbuf->plane_info[i].length = avbuf->buf.m.planes[i].length;
+-            avbuf->plane_info[i].mm_addr = mmap(NULL, avbuf->buf.m.planes[i].length,
+-                                           PROT_READ | PROT_WRITE, MAP_SHARED,
+-                                           buf_to_m2mctx(avbuf)->fd, avbuf->buf.m.planes[i].m.mem_offset);
+-        } else {
+-            avbuf->plane_info[i].length = avbuf->buf.length;
+-            avbuf->plane_info[i].mm_addr = mmap(NULL, avbuf->buf.length,
+-                                          PROT_READ | PROT_WRITE, MAP_SHARED,
+-                                          buf_to_m2mctx(avbuf)->fd, avbuf->buf.m.offset);
 +            if (avbuf->plane_info[i].mm_addr == MAP_FAILED) {
 +                avbuf->plane_info[i].mm_addr = NULL;
 +                return AVERROR(errno);
 +            }
-+        }
+         }
+-
+-        if (avbuf->plane_info[i].mm_addr == MAP_FAILED)
+-            return AVERROR(ENOMEM);
      }
-
+ 
      avbuf->status = V4L2BUF_AVAILABLE;
-@@ -584,7 +672,25 @@
-
- int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf)
- {
--    int ret;
+@@ -557,10 +650,42 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index)
+     return ff_v4l2_buffer_enqueue(avbuf);
+ }
+ 
++#define V4L2_DMABUF_WAIT_TIMEOUT_MS 2000
++
++static int v4l2_wait_dmabuf_ready(V4L2Buffer *avbuf, int timeout_ms)
++{
 +    int i, ret;
 +
 +    /* Exported capture buffers can still be read by an asynchronous GPU. */
@@ -308,18 +201,158 @@
 +        };
 +
 +        do {
-+            ret = poll(&pfd, 1, -1);
++            ret = poll(&pfd, 1, timeout_ms);
 +        } while (ret < 0 && errno == EINTR);
-+        if (ret < 0 || !(pfd.revents & POLLOUT)) {
-+            int error = ret < 0 ? AVERROR(errno) : AVERROR(EIO);
++        if (ret <= 0 || !(pfd.revents & POLLOUT)) {
++            int error = ret < 0 ? AVERROR(errno) :
++                        ret == 0 ? AVERROR(ETIMEDOUT) : AVERROR(EIO);
 +            av_log(logger(avbuf), AV_LOG_ERROR,
 +                   "Waiting for DMA-BUF readers failed: %s\n", av_err2str(error));
 +            return error;
 +        }
 +    }
-
++
++    return 0;
++}
++
+ int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf)
+ {
+     int ret;
+ 
++    ret = v4l2_wait_dmabuf_ready(avbuf, V4L2_DMABUF_WAIT_TIMEOUT_MS);
++    if (ret < 0)
++        return ret;
++
      avbuf->buf.flags = avbuf->flags;
-
+ 
+     ret = ioctl(buf_to_m2mctx(avbuf)->fd, VIDIOC_QBUF, &avbuf->buf);
+diff --git a/libavcodec/v4l2_buffers.h b/libavcodec/v4l2_buffers.h
+index e35b161..edd94d3 100644
+--- a/libavcodec/v4l2_buffers.h
++++ b/libavcodec/v4l2_buffers.h
+@@ -29,6 +29,7 @@
+ #include <linux/videodev2.h>
+ 
+ #include "libavutil/frame.h"
++#include "libavutil/hwcontext_drm.h"
+ #include "packet.h"
+ 
+ enum V4L2Buffer_status {
+@@ -59,6 +60,8 @@ typedef struct V4L2Buffer {
+ 
+     int num_planes;
+ 
++    AVDRMFrameDescriptor drm_desc;
++
+     /* the v4l2_buffer buf.m.planes pointer uses the planes[] mem */
+     struct v4l2_buffer buf;
+     struct v4l2_plane planes[VIDEO_MAX_PLANES];
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index be1df37..7f5b378 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -201,6 +201,12 @@ static int v4l2_handle_event(V4L2Context *ctx)
+         return 0;
+     }
+ 
++    s->capture.wait_for_source_change = 0;
++    if (!s->capture.buffers) {
++        s->capture.format = cap_fmt;
++        return 1;
++    }
++
+     if (v4l2_resolution_changed(&s->capture, &cap_fmt)) {
+         s->capture.height = v4l2_get_height(&cap_fmt);
+         s->capture.width = v4l2_get_width(&cap_fmt);
+@@ -291,14 +297,8 @@ static V4L2Buffer* v4l2_dequeue_v4l2buf(V4L2Context *ctx, int timeout)
+     }
+ 
+     /* if we are draining and there are no more capture buffers queued in the driver we are done */
+-    if (!V4L2_TYPE_IS_OUTPUT(ctx->type) && ctx_to_m2mctx(ctx)->draining) {
++    if (!V4L2_TYPE_IS_OUTPUT(ctx->type) && ctx_to_m2mctx(ctx)->draining && ctx->buffers) {
+         for (i = 0; i < ctx->num_buffers; i++) {
+-            /* capture buffer initialization happens during decode hence
+-             * detection happens at runtime
+-             */
+-            if (!ctx->buffers)
+-                break;
+-
+             if (ctx->buffers[i].status == V4L2BUF_IN_DRIVER)
+                 goto start;
+         }
+@@ -453,6 +453,9 @@ static int v4l2_release_buffers(V4L2Context* ctx)
+     for (i = 0; i < ctx->num_buffers; i++) {
+         V4L2Buffer *buffer = &ctx->buffers[i];
+ 
++        for (j = 0; j < buffer->drm_desc.nb_objects; j++)
++            close(buffer->drm_desc.objects[j].fd);
++
+         for (j = 0; j < buffer->num_planes; j++) {
+             struct V4L2Plane_info *p = &buffer->plane_info[j];
+             if (p->mm_addr && p->length)
+@@ -499,8 +502,10 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
+ 
+     if (pixfmt != AV_PIX_FMT_NONE) {
+         ret = v4l2_try_raw_format(ctx, pixfmt);
+-        if (!ret)
++        if (!ret) {
++            *p = pixfmt;
+             return 0;
++        }
+     }
+ 
+     for (;;) {
+@@ -700,6 +705,7 @@ void ff_v4l2_context_release(V4L2Context* ctx)
+ {
+     int ret;
+ 
++    av_buffer_unref(&ctx->drm_frames_ref);
+     if (!ctx->buffers)
+         return;
+ 
+@@ -722,8 +728,10 @@ int ff_v4l2_context_init(V4L2Context* ctx)
+     }
+ 
+     ret = ioctl(s->fd, VIDIOC_G_FMT, &ctx->format);
+-    if (ret)
++    if (ret) {
+         av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_G_FMT failed\n", ctx->name);
++        return AVERROR(errno);
++    }
+ 
+     memset(&req, 0, sizeof(req));
+     req.count = ctx->num_buffers;
+diff --git a/libavcodec/v4l2_context.h b/libavcodec/v4l2_context.h
+index 6f7460c..8a185c2 100644
+--- a/libavcodec/v4l2_context.h
++++ b/libavcodec/v4l2_context.h
+@@ -93,6 +93,10 @@ typedef struct V4L2Context {
+      */
+     int done;
+ 
++    int wait_for_source_change;
++
++    AVBufferRef *drm_frames_ref;
++
+ } V4L2Context;
+ 
+ /**
+diff --git a/libavcodec/v4l2_fmt.c b/libavcodec/v4l2_fmt.c
+index 6df47e3..8a478f0 100644
+--- a/libavcodec/v4l2_fmt.c
++++ b/libavcodec/v4l2_fmt.c
+@@ -51,6 +51,9 @@ static const struct fmt_conversion {
+     { AV_FMT(YUV410P),     AV_CODEC(RAWVIDEO),    V4L2_FMT(YUV410) },
+     { AV_FMT(YUV410P),     AV_CODEC(RAWVIDEO),    V4L2_FMT(YVU410) },
+     { AV_FMT(NV12),        AV_CODEC(RAWVIDEO),    V4L2_FMT(NV12) },
++#ifdef V4L2_PIX_FMT_P010
++    { AV_FMT(P010LE),      AV_CODEC(RAWVIDEO),    V4L2_FMT(P010) },
++#endif
+     { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(MJPEG) },
+     { AV_FMT(NONE),        AV_CODEC(MJPEG),       V4L2_FMT(JPEG) },
+ #ifdef V4L2_PIX_FMT_SRGGB8
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index aa2d759..cbbcbb9 100644
 --- a/libavcodec/v4l2_m2m_dec.c
 +++ b/libavcodec/v4l2_m2m_dec.c
 @@ -26,14 +26,71 @@
@@ -332,11 +365,11 @@
  #include "codec_internal.h"
  #include "libavcodec/decode.h"
 +#include "hwconfig.h"
-
+ 
  #include "v4l2_context.h"
  #include "v4l2_m2m.h"
  #include "v4l2_fmt.h"
-
+ 
 +static int v4l2_select_capture_format(AVCodecContext *avctx)
 +{
 +    V4L2m2mContext *s = ((V4L2m2mPriv *)avctx->priv_data)->context;
@@ -394,10 +427,10 @@
  static int v4l2_try_start(AVCodecContext *avctx)
  {
      V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
-@@ -54,41 +111,47 @@
+@@ -54,41 +111,47 @@ static int v4l2_try_start(AVCodecContext *avctx)
      if (capture->streamon)
          return 0;
-
+ 
 +    /* Stateful decoders publish the capture layout after parsing the stream. */
 +    if (capture->wait_for_source_change)
 +        return 0;
@@ -410,7 +443,7 @@
 -        return ret;
 +        return AVERROR(errno);
      }
-
+ 
      /* 2.1 update the AVCodecContext */
 -    avctx->pix_fmt = ff_v4l2_format_v4l2_to_avfmt(capture->format.fmt.pix_mp.pixelformat, AV_CODEC_ID_RAWVIDEO);
 -    capture->av_pix_fmt = avctx->pix_fmt;
@@ -418,7 +451,7 @@
 +        V4L2_TYPE_IS_MULTIPLANAR(capture->type) ?
 +        capture->format.fmt.pix_mp.pixelformat : capture->format.fmt.pix.pixelformat,
 +        AV_CODEC_ID_RAWVIDEO);
-
+ 
      /* 3. set the crop parameters */
      selection.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 -    selection.r.height = avctx->coded_height;
@@ -441,7 +474,7 @@
 +        capture->height = selection.r.height;
 +        capture->width  = selection.r.width;
      }
-
+ 
      /* 4. init the capture context now that we have the capture format */
      if (!capture->buffers) {
 +        ret = ff_set_dimensions(avctx, capture->width, capture->height);
@@ -457,8 +490,8 @@
 +            return ret;
          }
      }
-
-@@ -114,6 +177,7 @@
+ 
+@@ -114,6 +177,7 @@ static int v4l2_prepare_decoder(V4L2m2mContext *s)
      memset(&sub, 0, sizeof(sub));
      sub.type = V4L2_EVENT_SOURCE_CHANGE;
      ret = ioctl(s->fd, VIDIOC_SUBSCRIBE_EVENT, &sub);
@@ -466,7 +499,7 @@
      if ( ret < 0) {
          if (output->height == 0 || output->width == 0) {
              av_log(s->avctx, AV_LOG_ERROR,
-@@ -143,9 +207,12 @@
+@@ -143,9 +207,12 @@ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
      if (!s->buf_pkt.size) {
          ret = ff_decode_get_packet(avctx, &s->buf_pkt);
          if (ret < 0) {
@@ -481,10 +514,10 @@
                  return ret;
          }
      }
-@@ -161,18 +228,16 @@
+@@ -161,18 +228,16 @@ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
      if (ret != AVERROR(EAGAIN))
          av_packet_unref(&s->buf_pkt);
-
+ 
 -    if (!s->draining) {
 +dequeue:
 +    do {
@@ -508,10 +541,10 @@
  fail:
      av_packet_unref(&s->buf_pkt);
      return ret;
-@@ -220,6 +285,15 @@
+@@ -220,6 +285,15 @@ static av_cold int v4l2_decode_close(AVCodecContext *avctx)
      return ff_v4l2_m2m_codec_end(avctx->priv_data);
  }
-
+ 
 +#if CONFIG_LIBDRM
 +static const AVCodecHWConfigInternal *const v4l2_hw_configs[] = {
 +    HW_CONFIG_INTERNAL(DRM_PRIME),
@@ -523,12 +556,12 @@
 +
  #define OFFSET(x) offsetof(V4L2m2mPriv, x)
  #define FLAGS AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
-
-@@ -255,6 +329,7 @@
+ 
+@@ -255,6 +329,7 @@ static const AVOption options[] = {
          .caps_internal  = FF_CODEC_CAP_NOT_INIT_THREADSAFE | \
                            FF_CODEC_CAP_INIT_CLEANUP, \
          .p.wrapper_name = "v4l2m2m", \
 +        .hw_configs     = v4l2_hw_configs, \
      }
-
+ 
  M2MDEC(h264,  "H.264", AV_CODEC_ID_H264,       "h264_mp4toannexb");

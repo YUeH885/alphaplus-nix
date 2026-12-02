@@ -7,7 +7,7 @@ empty SUID lookup briefly on the sensor's GMainContext before concluding that
 a sensor type is unavailable.
 
 diff --git a/src/libssc-sensor.c b/src/libssc-sensor.c
-index 893a882..691d6b1 100644
+index 66f0b9b..d24d6b2 100644
 --- a/src/libssc-sensor.c
 +++ b/src/libssc-sensor.c
 @@ -26,6 +26,8 @@
@@ -19,7 +19,7 @@ index 893a882..691d6b1 100644
  
  enum {
  	PROP_NAME = 1,
-@@ -65,6 +67,8 @@ typedef struct _SSCSensorPrivate {
+@@ -125,6 +127,8 @@ typedef struct _SSCSensorPrivate {
  	gboolean service_available;
  	guint service_retries;
  	GSource *discovery_timeout;
@@ -28,7 +28,7 @@ index 893a882..691d6b1 100644
  } SSCSensorPrivate;
  
  static void async_initable_iface_init (GAsyncInitableIface *iface);
-@@ -82,6 +86,15 @@ clear_discovery_timeout (SSCSensorPrivate *priv)
+@@ -142,6 +146,15 @@ clear_discovery_timeout (SSCSensorPrivate *priv)
  	g_clear_pointer (&priv->discovery_timeout, g_source_unref);
  }
  
@@ -44,7 +44,7 @@ index 893a882..691d6b1 100644
  static void
  wait_for_sensor_service (SSCSensor *self, GTask *task);
  
-@@ -91,6 +104,24 @@ discover (SSCSensor *self, GTask *task);
+@@ -151,6 +164,24 @@ discover (SSCSensor *self, GTask *task);
  static gboolean
  sensor_service_discovery_timeout (gpointer user_data);
  
@@ -69,15 +69,15 @@ index 893a882..691d6b1 100644
  static void
  attribute (SSCSensor *self, GTask *task);
  
-@@ -317,6 +348,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+@@ -388,6 +419,7 @@ handle_queued_report (gpointer user_data)
  			g_debug ("'registry' sensor available, discovering sensor now");
  
  			clear_discovery_timeout (priv);
 +			priv->discover_retries = 0;
  
- 			discover(ctx->sensor, ctx->task);
- 			return;
-@@ -354,6 +386,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 			discover (sensor, ctx->task);
+ 			return G_SOURCE_REMOVE;
+@@ -424,6 +456,7 @@ handle_queued_report (gpointer user_data)
  
  		/* Only default sensor for data type is reported */
  		if (suid_msg != NULL && suid_msg->n_uid > 0) {
@@ -85,8 +85,8 @@ index 893a882..691d6b1 100644
  			priv->uid_high = suid_msg->uid[0]->high;
  			priv->uid_low = suid_msg->uid[0]->low;
  
-@@ -366,6 +399,22 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
- 			return;
+@@ -436,6 +469,22 @@ handle_queued_report (gpointer user_data)
+ 			return G_SOURCE_REMOVE;
  		/* No sensor available for specified data type, complete task */
  		} else {
 +			if (priv->discover_retries < MAX_DISCOVER_RETRIES &&
@@ -99,28 +99,28 @@ index 893a882..691d6b1 100644
 +				priv->discover_retry = g_timeout_source_new (DISCOVER_RETRY_INTERVAL_MS);
 +				g_source_set_callback (priv->discover_retry, retry_discover_cb,
 +						       g_object_ref (ctx->task), g_object_unref);
-+				g_source_attach (priv->discover_retry, ssc_sensor_get_context (ctx->sensor));
++				g_source_attach (priv->discover_retry, ssc_sensor_get_context (sensor));
 +				ssc_suid_response__free_unpacked (suid_msg, NULL);
-+				return;
++				return G_SOURCE_REMOVE;
 +			}
 +			clear_discover_retry (priv);
 +
  			g_debug ("No '%s' sensor available", priv->data_type);
  			ssc_suid_response__free_unpacked (suid_msg, NULL);
  
-@@ -621,6 +670,7 @@ sensor_service_discovery_timeout (gpointer user_data)
- 	GError *error = NULL;
+@@ -714,6 +763,7 @@ sensor_service_discovery_timeout (gpointer user_data)
  
+ 	priv = ssc_sensor_get_instance_private (sensor);
  	g_clear_pointer (&priv->discovery_timeout, g_source_unref);
 +	clear_discover_retry (priv);
  
  	g_clear_signal_handler (&priv->report_id, priv->client);
  
-@@ -831,6 +881,7 @@ sensor_dispose (GObject *object)
- 	SSCSensorPrivate *priv = ssc_sensor_get_instance_private (self);
- 
+@@ -927,6 +977,7 @@ sensor_dispose (GObject *object)
+ 	if (priv->client)
+ 		g_clear_signal_handler (&priv->report_id, priv->client);
  	clear_discovery_timeout (priv);
 +	clear_discover_retry (priv);
  
- 	if (priv->name)
- 		g_free (priv->name);
+ 	g_clear_pointer (&priv->name, g_free);
+ 	g_clear_pointer (&priv->vendor, g_free);

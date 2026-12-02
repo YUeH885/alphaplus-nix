@@ -4,8 +4,10 @@ Subject: [PATCH] rpcd: notify systemd once FastRPC listener is ready
 Send READY=1 over NOTIFY_SOCKET after init_fastrpc_listener completes so
 dependent sensor services wait until the reverse tunnel is registered.
 
---- a/hexagonrpcd/rpcd.c	2026-11-26 21:02:49.627290051 +0800
-+++ b/hexagonrpcd/rpcd.c	2026-11-26 21:02:49.627357458 +0800
+diff --git a/hexagonrpcd/rpcd.c b/hexagonrpcd/rpcd.c
+index c8a2f65..946c7f9 100644
+--- a/hexagonrpcd/rpcd.c
++++ b/hexagonrpcd/rpcd.c
 @@ -27,11 +27,15 @@
  #include <unistd.h>
  #include <signal.h>
@@ -22,7 +24,7 @@ dependent sensor services wait until the reverse tunnel is registered.
  #include <sys/stat.h>
  #include <sys/types.h>
  #include <sys/wait.h>
-@@ -286,6 +290,41 @@
+@@ -321,6 +325,41 @@ static int start_clients(size_t n_progs, const char **progs, pid_t *pids)
  	return 0;
  }
  
@@ -64,7 +66,7 @@ dependent sensor services wait until the reverse tunnel is registered.
  static int start_reverse_tunnel(int fd, const char *device_dir, const char *dsp,
  				int ready_fd)
  {
-@@ -329,6 +368,8 @@
+@@ -368,6 +407,8 @@ static int start_reverse_tunnel(int fd, const char *device_dir, const char *dsp,
  			ret = 1;
  			goto out;
  		}
@@ -73,7 +75,7 @@ dependent sensor services wait until the reverse tunnel is registered.
  	}
  
  	ret = run_fastrpc_listener(fd, n_ifaces, ifaces);
-@@ -381,6 +422,7 @@
+@@ -424,6 +465,7 @@ static int run_clients_with_listener(int fd, const char *device_dir, const char
  		result = 1;
  		goto stop_listener;
  	}

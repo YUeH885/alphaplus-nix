@@ -37,10 +37,10 @@ index 0000000..6b218cf
 +}
 diff --git a/src/libssc-calibration-private.h b/src/libssc-calibration-private.h
 new file mode 100644
-index 0000000..2f3b115
+index 0000000..540d0ea
 --- /dev/null
 +++ b/src/libssc-calibration-private.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,25 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#ifndef LIBSSC_CALIBRATION_PRIVATE_H
 +#define LIBSSC_CALIBRATION_PRIVATE_H
@@ -49,19 +49,12 @@ index 0000000..2f3b115
 +
 +#define SSC_MSG_REPORT_CALIBRATION 1022
 +
-+typedef struct {
-+    SSCSensor *sensor;
-+    GObject *client;
-+    gulong report_id;
-+    guint64 uid_high, uid_low;
-+    GMutex lock;
-+    gboolean ready;
-+    gfloat bias[3], scale[3], matrix[9];
-+} SSCVectorCalibration;
++typedef struct _SSCVectorCalibration SSCVectorCalibration;
 +
-+void ssc_calibration_init(SSCVectorCalibration *cal);
++SSCVectorCalibration *ssc_calibration_new(void);
++SSCVectorCalibration *ssc_calibration_ref(SSCVectorCalibration *cal);
++void ssc_calibration_unref(SSCVectorCalibration *cal);
 +void ssc_calibration_disconnect(SSCVectorCalibration *cal);
-+void ssc_calibration_clear(SSCVectorCalibration *cal);
 +gboolean ssc_calibration_update(SSCVectorCalibration *cal, GArray *bytes);
 +gboolean ssc_calibration_apply(SSCVectorCalibration *cal, gfloat *x, gfloat *y, gfloat *z);
 +void ssc_calibration_open(SSCVectorCalibration *cal, SSCSensor *owner,
@@ -75,36 +68,74 @@ index 0000000..2f3b115
 +#endif
 diff --git a/src/libssc-calibration.c b/src/libssc-calibration.c
 new file mode 100644
-index 0000000..63543ed
+index 0000000..69c1f9a
 --- /dev/null
 +++ b/src/libssc-calibration.c
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,244 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include <math.h>
 +#include <string.h>
 +#include "libssc-calibration-private.h"
 +#include "ssc-calibration.pb-c.h"
 +
-+void ssc_calibration_init(SSCVectorCalibration *cal)
++struct _SSCVectorCalibration {
++    SSCSensor *sensor;
++    GObject *client;
++    gulong report_id;
++    guint64 uid_high, uid_low;
++    gboolean opening;
++    GMutex lock;
++    gboolean ready;
++    gfloat bias[3], scale[3], matrix[9];
++};
++
++static void ssc_calibration_free(gpointer data)
 +{
++    SSCVectorCalibration *cal = data;
++
++    ssc_calibration_disconnect(cal);
++    g_mutex_clear(&cal->lock);
++}
++
++static void calibration_closure_notify(gpointer data, GClosure *closure G_GNUC_UNUSED)
++{
++    ssc_calibration_unref(data);
++}
++
++SSCVectorCalibration *ssc_calibration_new(void)
++{
++    SSCVectorCalibration *cal = g_atomic_rc_box_new0(SSCVectorCalibration);
++
 +    g_mutex_init(&cal->lock);
++    return cal;
++}
++
++SSCVectorCalibration *ssc_calibration_ref(SSCVectorCalibration *cal)
++{
++    return g_atomic_rc_box_acquire(cal);
++}
++
++void ssc_calibration_unref(SSCVectorCalibration *cal)
++{
++    if (!cal)
++        return;
++    g_atomic_rc_box_release_full(cal, ssc_calibration_free);
 +}
 +
 +void ssc_calibration_disconnect(SSCVectorCalibration *cal)
 +{
-+    if (cal->report_id)
++    if (!cal)
++        return;
++    cal->opening = FALSE;
++    if (cal->report_id && cal->client)
 +        g_clear_signal_handler(&cal->report_id, cal->client);
++    else
++        cal->report_id = 0;
 +    g_clear_object(&cal->client);
 +    g_clear_object(&cal->sensor);
 +    g_mutex_lock(&cal->lock);
 +    cal->ready = FALSE;
 +    g_mutex_unlock(&cal->lock);
-+}
-+
-+void ssc_calibration_clear(SSCVectorCalibration *cal)
-+{
-+    ssc_calibration_disconnect(cal);
-+    g_mutex_clear(&cal->lock);
 +}
 +
 +gboolean ssc_calibration_update(SSCVectorCalibration *cal, GArray *bytes)
@@ -158,6 +189,8 @@ index 0000000..63543ed
 +{
 +    gfloat raw[3] = {*x, *y, *z}, corrected[3] = {0};
 +
++    if (!cal)
++        return FALSE;
 +    g_mutex_lock(&cal->lock);
 +    if (!cal->ready) {
 +        g_mutex_unlock(&cal->lock);
@@ -190,6 +223,7 @@ index 0000000..63543ed
 +    SSCVectorCalibration *cal = g_task_get_task_data(task);
 +    GError *error = NULL;
 +
++    cal->opening = FALSE;
 +    if (!ssc_sensor_open_finish(SSC_SENSOR(source), result, &error)) {
 +        ssc_calibration_disconnect(cal);
 +        g_task_return_error(task, error);
@@ -204,16 +238,29 @@ index 0000000..63543ed
 +    GTask *task = G_TASK(data);
 +    SSCVectorCalibration *cal = g_task_get_task_data(task);
 +    GError *error = NULL;
++    SSCSensor *sensor = ssc_sensor_new_finish(result, &error);
 +
-+    cal->sensor = ssc_sensor_new_finish(result, &error);
-+    if (!cal->sensor) {
++    if (!sensor) {
++        cal->opening = FALSE;
 +        g_task_return_error(task, error);
 +        g_object_unref(task);
 +        return;
 +    }
++    if (!cal->opening) {
++        g_object_unref(sensor);
++        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED,
++                               "Calibration sensor was disconnected while opening");
++        g_object_unref(task);
++        return;
++    }
++    cal->sensor = sensor;
 +    g_object_get(cal->sensor, SSC_SENSOR_CLIENT, &cal->client,
 +                 SSC_SENSOR_UID_HIGH, &cal->uid_high, SSC_SENSOR_UID_LOW, &cal->uid_low, NULL);
-+    cal->report_id = g_signal_connect(cal->client, "report", G_CALLBACK(calibration_report), cal);
++    /* Hold an atomic reference across the signal closure so finalize cannot destroy cal->lock mid-callback. */
++    cal->report_id = g_signal_connect_data(cal->client, "report",
++                                           G_CALLBACK(calibration_report),
++                                           ssc_calibration_ref(cal),
++                                           calibration_closure_notify, 0);
 +    ssc_sensor_open(cal->sensor, g_task_get_cancellable(task), calibration_open_ready, task);
 +}
 +
@@ -223,13 +270,14 @@ index 0000000..63543ed
 +{
 +    GTask *task = g_task_new(owner, cancellable, callback, data);
 +
-+    if (cal->sensor) {
++    if (cal->opening || cal->sensor) {
 +        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_PENDING,
 +                               "Calibration sensor is already open");
 +        g_object_unref(task);
 +        return;
 +    }
-+    g_task_set_task_data(task, cal, NULL);
++    cal->opening = TRUE;
++    g_task_set_task_data(task, ssc_calibration_ref(cal), (GDestroyNotify)ssc_calibration_unref);
 +    ssc_sensor_new((gchar *)type, cancellable, calibration_discovered, task);
 +}
 +
@@ -255,11 +303,12 @@ index 0000000..63543ed
 +    GTask *task = g_task_new(owner, cancellable, callback, data);
 +
 +    if (!cal->sensor) {
++        ssc_calibration_disconnect(cal);
 +        g_task_return_boolean(task, TRUE);
 +        g_object_unref(task);
 +        return;
 +    }
-+    g_task_set_task_data(task, cal, NULL);
++    g_task_set_task_data(task, ssc_calibration_ref(cal), (GDestroyNotify)ssc_calibration_unref);
 +    ssc_sensor_close(cal->sensor, cancellable, calibration_close_ready, task);
 +}
 +
@@ -268,7 +317,7 @@ index 0000000..63543ed
 +    return g_task_propagate_boolean(G_TASK(result), error);
 +}
 diff --git a/src/libssc-sensor-gyroscope.c b/src/libssc-sensor-gyroscope.c
-index c83300d..4d23a78 100644
+index c83300d..aa7be21 100644
 --- a/src/libssc-sensor-gyroscope.c
 +++ b/src/libssc-sensor-gyroscope.c
 @@ -18,6 +18,7 @@
@@ -285,7 +334,7 @@ index c83300d..4d23a78 100644
  typedef struct _SSCSensorGyroscopePrivate {
 -	guint report_id;
 +	gulong report_id;
-+	SSCVectorCalibration calibration;
++	SSCVectorCalibration *calibration;
  } SSCSensorGyroscopePrivate;
  
  G_DEFINE_TYPE_WITH_CODE (SSCSensorGyroscope, ssc_sensor_gyroscope, SSC_TYPE_SENSOR,
@@ -297,19 +346,16 @@ index c83300d..4d23a78 100644
  
  	g_object_get (sensor,
  		      SSC_SENSOR_UID_HIGH, &sensor_uid_high,
-@@ -91,6 +94,11 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+@@ -91,6 +94,8 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
  			y = msg->velocity[1];
  			z = msg->velocity[2];
  
-+			if (!ssc_calibration_apply(&priv->calibration, &x, &y, &z)) {
-+				ssc_gyroscope_response__free_unpacked(msg, NULL);
-+				return;
-+			}
++			ssc_calibration_apply(priv->calibration, &x, &y, &z);
 +
  			/* Emit signal in main context instead of thread's context */
  			ctx = g_slice_new0 (SignalContext);
  			ctx->sensor = g_object_ref (sensor);
-@@ -107,19 +115,35 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+@@ -107,19 +112,35 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
  /*****************************************************************************/
  
  static void
@@ -350,12 +396,12 @@ index c83300d..4d23a78 100644
 +
 +	if (!SSC_SENSOR_CLASS(ssc_sensor_gyroscope_parent_class)->close_finish(sensor, result, &error))
 +		g_task_set_task_data(task, error, (GDestroyNotify)g_error_free);
-+	ssc_calibration_close(&priv->calibration, sensor, g_task_get_cancellable(task),
++	ssc_calibration_close(priv->calibration, sensor, g_task_get_cancellable(task),
 +	                      gyroscope_calibration_closed, task);
  }
  
  gboolean
-@@ -132,7 +156,7 @@ void
+@@ -132,7 +153,7 @@ void
  ssc_sensor_gyroscope_close (SSCSensorGyroscope *self, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
  {
  	GTask *task = NULL;
@@ -364,7 +410,7 @@ index c83300d..4d23a78 100644
  	SSCSensorGyroscopePrivate *priv = NULL;
  
  	g_assert (SSC_SENSOR_CLASS (ssc_sensor_gyroscope_parent_class)->close &&
-@@ -146,8 +170,7 @@ ssc_sensor_gyroscope_close (SSCSensorGyroscope *self, GCancellable *cancellable,
+@@ -146,8 +167,7 @@ ssc_sensor_gyroscope_close (SSCSensorGyroscope *self, GCancellable *cancellable,
  		      SSC_SENSOR_CLIENT, &client,
  		      NULL);
  
@@ -374,7 +420,7 @@ index c83300d..4d23a78 100644
  
  	/* Close sensor */
  	SSC_SENSOR_CLASS (ssc_sensor_gyroscope_parent_class)->close (SSC_SENSOR (self), cancellable, (GAsyncReadyCallback)gyroscope_close_ready, task);
-@@ -177,8 +200,14 @@ gyroscope_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_dat
+@@ -177,8 +197,14 @@ gyroscope_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_dat
  	g_autoptr (GError) error = NULL;
  
  	if (!SSC_SENSOR_CLASS (ssc_sensor_gyroscope_parent_class)->open_finish (sensor, result, &error)) {
@@ -386,12 +432,12 @@ index c83300d..4d23a78 100644
 +		g_object_get(sensor, SSC_SENSOR_CLIENT, &client, NULL);
 +		g_clear_signal_handler(&priv->report_id, client);
 +		g_task_set_task_data(task, g_steal_pointer(&error), (GDestroyNotify)g_error_free);
-+		ssc_calibration_close(&priv->calibration, sensor, g_task_get_cancellable(task),
++		ssc_calibration_close(priv->calibration, sensor, g_task_get_cancellable(task),
 +		                      gyroscope_calibration_closed, task);
  		return;
  	}
  
-@@ -192,31 +221,35 @@ ssc_sensor_gyroscope_open_finish (SSCSensorGyroscope *self, GAsyncResult *result
+@@ -192,31 +218,36 @@ ssc_sensor_gyroscope_open_finish (SSCSensorGyroscope *self, GAsyncResult *result
  	return g_task_propagate_boolean (G_TASK (result), error);
  }
  
@@ -422,6 +468,7 @@ index c83300d..4d23a78 100644
 +		return;
 +	}
 +	g_object_get(self, SSC_SENSOR_CLIENT, &client, NULL);
++	g_clear_signal_handler(&priv->report_id, client);
 +	priv->report_id = g_signal_connect(client, "report", G_CALLBACK(report_received), self);
 +	SSC_SENSOR_CLASS(ssc_sensor_gyroscope_parent_class)->open(SSC_SENSOR(self),
 +		g_task_get_cancellable(task), (GAsyncReadyCallback)gyroscope_open_ready, task);
@@ -444,12 +491,12 @@ index c83300d..4d23a78 100644
  
 -	/* Open sensor */
 -	SSC_SENSOR_CLASS (ssc_sensor_gyroscope_parent_class)->open (SSC_SENSOR (self), cancellable, (GAsyncReadyCallback)gyroscope_open_ready, task);
-+	ssc_calibration_open(&priv->calibration, SSC_SENSOR(self), "gyro_cal",
++	ssc_calibration_open(priv->calibration, SSC_SENSOR(self), "gyro_cal",
 +	                     cancellable, gyroscope_calibration_opened, task);
  }
  
  gboolean
-@@ -236,9 +269,33 @@ ssc_sensor_gyroscope_open_sync (SSCSensorGyroscope *self, GCancellable *cancella
+@@ -236,9 +267,33 @@ ssc_sensor_gyroscope_open_sync (SSCSensorGyroscope *self, GCancellable *cancella
  
  /*****************************************************************************/
  
@@ -460,9 +507,9 @@ index c83300d..4d23a78 100644
 +	g_autoptr(SSCClient) client = NULL;
 +
 +	g_object_get(object, SSC_SENSOR_CLIENT, &client, NULL);
-+	if (priv->report_id)
++	if (priv->report_id && client)
 +		g_clear_signal_handler(&priv->report_id, client);
-+	ssc_calibration_disconnect(&priv->calibration);
++	ssc_calibration_disconnect(priv->calibration);
 +	G_OBJECT_CLASS(ssc_sensor_gyroscope_parent_class)->dispose(object);
 +}
 +
@@ -471,7 +518,7 @@ index c83300d..4d23a78 100644
 +{
 +	SSCSensorGyroscopePrivate *priv = ssc_sensor_gyroscope_get_instance_private(SSC_SENSOR_GYROSCOPE(object));
 +
-+	ssc_calibration_clear(&priv->calibration);
++	g_clear_pointer(&priv->calibration, ssc_calibration_unref);
 +	G_OBJECT_CLASS(ssc_sensor_gyroscope_parent_class)->finalize(object);
 +}
 +
@@ -483,17 +530,17 @@ index c83300d..4d23a78 100644
  	signals[SIGNAL_MEASUREMENT] = g_signal_new ("measurement",
  		G_TYPE_FROM_CLASS (klass),
  		G_SIGNAL_RUN_FIRST,
-@@ -250,6 +307,8 @@ ssc_sensor_gyroscope_class_init (SSCSensorGyroscopeClass *klass)
+@@ -250,6 +305,8 @@ ssc_sensor_gyroscope_class_init (SSCSensorGyroscopeClass *klass)
  static void
  ssc_sensor_gyroscope_init (SSCSensorGyroscope *self)
  {
 +	SSCSensorGyroscopePrivate *priv = ssc_sensor_gyroscope_get_instance_private(self);
-+	ssc_calibration_init(&priv->calibration);
++	priv->calibration = ssc_calibration_new();
  }
  
  SSCSensorGyroscope *
 diff --git a/src/libssc-sensor-magnetometer.c b/src/libssc-sensor-magnetometer.c
-index ad32b68..49c9e55 100644
+index ad32b68..2c2b75a 100644
 --- a/src/libssc-sensor-magnetometer.c
 +++ b/src/libssc-sensor-magnetometer.c
 @@ -18,6 +18,7 @@
@@ -510,7 +557,7 @@ index ad32b68..49c9e55 100644
  typedef struct _SSCSensorMagnetometerPrivate {
 -	guint report_id;
 +	gulong report_id;
-+	SSCVectorCalibration calibration;
++	SSCVectorCalibration *calibration;
  } SSCSensorMagnetometerPrivate;
  
  G_DEFINE_TYPE_WITH_CODE (SSCSensorMagnetometer, ssc_sensor_magnetometer, SSC_TYPE_SENSOR,
@@ -522,7 +569,7 @@ index ad32b68..49c9e55 100644
  
  	g_object_get (sensor,
  		      SSC_SENSOR_UID_HIGH, &sensor_uid_high,
-@@ -86,11 +89,16 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+@@ -86,11 +89,13 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
  			return;
  		}
  
@@ -532,15 +579,12 @@ index ad32b68..49c9e55 100644
  			y = msg->magnetic_field[1];
  			z = msg->magnetic_field[2];
  
-+			if (!ssc_calibration_apply(&priv->calibration, &x, &y, &z)) {
-+				ssc_magnetometer_response__free_unpacked(msg, NULL);
-+				return;
-+			}
++			ssc_calibration_apply(priv->calibration, &x, &y, &z);
 +
  			/* Emit signal in main context instead of thread's context */
  			ctx = g_slice_new0 (SignalContext);
  			ctx->sensor = g_object_ref (sensor);
-@@ -107,19 +115,35 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+@@ -107,19 +112,35 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
  /*****************************************************************************/
  
  static void
@@ -581,12 +625,12 @@ index ad32b68..49c9e55 100644
 +
 +	if (!SSC_SENSOR_CLASS(ssc_sensor_magnetometer_parent_class)->close_finish(sensor, result, &error))
 +		g_task_set_task_data(task, error, (GDestroyNotify)g_error_free);
-+	ssc_calibration_close(&priv->calibration, sensor, g_task_get_cancellable(task),
++	ssc_calibration_close(priv->calibration, sensor, g_task_get_cancellable(task),
 +	                      magnetometer_calibration_closed, task);
  }
  
  gboolean
-@@ -132,7 +156,7 @@ void
+@@ -132,7 +153,7 @@ void
  ssc_sensor_magnetometer_close (SSCSensorMagnetometer *self, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
  {
  	GTask *task = NULL;
@@ -595,7 +639,7 @@ index ad32b68..49c9e55 100644
  	SSCSensorMagnetometerPrivate *priv = NULL;
  
  	g_assert (SSC_SENSOR_CLASS (ssc_sensor_magnetometer_parent_class)->close &&
-@@ -146,8 +170,7 @@ ssc_sensor_magnetometer_close (SSCSensorMagnetometer *self, GCancellable *cancel
+@@ -146,8 +167,7 @@ ssc_sensor_magnetometer_close (SSCSensorMagnetometer *self, GCancellable *cancel
  		      SSC_SENSOR_CLIENT, &client,
  		      NULL);
  
@@ -605,7 +649,7 @@ index ad32b68..49c9e55 100644
  
  	/* Close sensor */
  	SSC_SENSOR_CLASS (ssc_sensor_magnetometer_parent_class)->close (SSC_SENSOR (self), cancellable, (GAsyncReadyCallback)magnetometer_close_ready, task);
-@@ -177,8 +200,14 @@ magnetometer_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_
+@@ -177,8 +197,14 @@ magnetometer_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_
  	g_autoptr (GError) error = NULL;
  
  	if (!SSC_SENSOR_CLASS (ssc_sensor_magnetometer_parent_class)->open_finish (sensor, result, &error)) {
@@ -617,12 +661,12 @@ index ad32b68..49c9e55 100644
 +		g_object_get(sensor, SSC_SENSOR_CLIENT, &client, NULL);
 +		g_clear_signal_handler(&priv->report_id, client);
 +		g_task_set_task_data(task, g_steal_pointer(&error), (GDestroyNotify)g_error_free);
-+		ssc_calibration_close(&priv->calibration, sensor, g_task_get_cancellable(task),
++		ssc_calibration_close(priv->calibration, sensor, g_task_get_cancellable(task),
 +		                      magnetometer_calibration_closed, task);
  		return;
  	}
  
-@@ -192,31 +221,35 @@ ssc_sensor_magnetometer_open_finish (SSCSensorMagnetometer *self, GAsyncResult *
+@@ -192,31 +218,36 @@ ssc_sensor_magnetometer_open_finish (SSCSensorMagnetometer *self, GAsyncResult *
  	return g_task_propagate_boolean (G_TASK (result), error);
  }
  
@@ -653,6 +697,7 @@ index ad32b68..49c9e55 100644
 +		return;
 +	}
 +	g_object_get(self, SSC_SENSOR_CLIENT, &client, NULL);
++	g_clear_signal_handler(&priv->report_id, client);
 +	priv->report_id = g_signal_connect(client, "report", G_CALLBACK(report_received), self);
 +	SSC_SENSOR_CLASS(ssc_sensor_magnetometer_parent_class)->open(SSC_SENSOR(self),
 +		g_task_get_cancellable(task), (GAsyncReadyCallback)magnetometer_open_ready, task);
@@ -675,12 +720,12 @@ index ad32b68..49c9e55 100644
  
 -	/* Open sensor */
 -	SSC_SENSOR_CLASS (ssc_sensor_magnetometer_parent_class)->open (SSC_SENSOR (self), cancellable, (GAsyncReadyCallback)magnetometer_open_ready, task);
-+	ssc_calibration_open(&priv->calibration, SSC_SENSOR(self), "mag_cal",
++	ssc_calibration_open(priv->calibration, SSC_SENSOR(self), "mag_cal",
 +	                     cancellable, magnetometer_calibration_opened, task);
  }
  
  gboolean
-@@ -236,9 +269,33 @@ ssc_sensor_magnetometer_open_sync (SSCSensorMagnetometer *self, GCancellable *ca
+@@ -236,9 +267,33 @@ ssc_sensor_magnetometer_open_sync (SSCSensorMagnetometer *self, GCancellable *ca
  
  /*****************************************************************************/
  
@@ -691,9 +736,9 @@ index ad32b68..49c9e55 100644
 +	g_autoptr(SSCClient) client = NULL;
 +
 +	g_object_get(object, SSC_SENSOR_CLIENT, &client, NULL);
-+	if (priv->report_id)
++	if (priv->report_id && client)
 +		g_clear_signal_handler(&priv->report_id, client);
-+	ssc_calibration_disconnect(&priv->calibration);
++	ssc_calibration_disconnect(priv->calibration);
 +	G_OBJECT_CLASS(ssc_sensor_magnetometer_parent_class)->dispose(object);
 +}
 +
@@ -702,7 +747,7 @@ index ad32b68..49c9e55 100644
 +{
 +	SSCSensorMagnetometerPrivate *priv = ssc_sensor_magnetometer_get_instance_private(SSC_SENSOR_MAGNETOMETER(object));
 +
-+	ssc_calibration_clear(&priv->calibration);
++	g_clear_pointer(&priv->calibration, ssc_calibration_unref);
 +	G_OBJECT_CLASS(ssc_sensor_magnetometer_parent_class)->finalize(object);
 +}
 +
@@ -714,17 +759,17 @@ index ad32b68..49c9e55 100644
  	signals[SIGNAL_MEASUREMENT] = g_signal_new ("measurement",
  		G_TYPE_FROM_CLASS (klass),
  		G_SIGNAL_RUN_FIRST,
-@@ -250,6 +307,8 @@ ssc_sensor_magnetometer_class_init (SSCSensorMagnetometerClass *klass)
+@@ -250,6 +305,8 @@ ssc_sensor_magnetometer_class_init (SSCSensorMagnetometerClass *klass)
  static void
  ssc_sensor_magnetometer_init (SSCSensorMagnetometer *self)
  {
 +	SSCSensorMagnetometerPrivate *priv = ssc_sensor_magnetometer_get_instance_private(self);
-+	ssc_calibration_init(&priv->calibration);
++	priv->calibration = ssc_calibration_new();
  }
  
  SSCSensorMagnetometer *
 diff --git a/src/libssc-sensor.c b/src/libssc-sensor.c
-index 6a66baa..893a882 100644
+index 3ef2a49..66f0b9b 100644
 --- a/src/libssc-sensor.c
 +++ b/src/libssc-sensor.c
 @@ -18,6 +18,7 @@
@@ -735,7 +780,7 @@ index 6a66baa..893a882 100644
  #include "ssc-common.pb-c.h"
  #include "ssc-sensor-suid.pb-c.h"
  #include "libssc-sensor.h"
-@@ -500,7 +501,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+@@ -567,7 +568,7 @@ handle_queued_report (gpointer user_data)
  	 * Apply this for any sensor to cover new sensors in the future as well.
  	 * Either a configuration update or measurement will complete the task and disconnect the listener.
  	 */
