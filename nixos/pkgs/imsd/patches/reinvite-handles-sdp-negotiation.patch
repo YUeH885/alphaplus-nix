@@ -1,8 +1,7 @@
 diff --git a/interfaces/Imsd-Engine.cppm b/interfaces/Imsd-Engine.cppm
-index 607b7bc..305435c 100644
 --- a/interfaces/Imsd-Engine.cppm
 +++ b/interfaces/Imsd-Engine.cppm
-@@ -318,6 +318,7 @@ export namespace imsd::engine {
+@@ -318,6 +318,7 @@
          std::optional<int> dtmfPt;
          std::optional<int> dtmfRxPt;
          bool Valid() const { return !remoteIp.empty() && remotePort > 0 && payloadType >= 0; }
@@ -10,7 +9,7 @@ index 607b7bc..305435c 100644
      };
  
      struct Action {
-@@ -412,13 +413,7 @@ export namespace imsd::engine {
+@@ -412,13 +413,7 @@
              if (attemptSos_) sosTried_ = true;
              else
                  plainTried_ = true;
@@ -25,7 +24,7 @@ index 607b7bc..305435c 100644
              std::vector<Action> a;
              inviteOut_ = imsd::msg::BuildInvite(ctx_, d_, sdp, precond_);
              a.push_back(Send(inviteOut_));
-@@ -474,7 +469,7 @@ export namespace imsd::engine {
+@@ -474,7 +469,7 @@
          std::vector<Action> OnInvite() {
              std::vector<Action> a;
              if (direction_ != Direction::Incoming || state_ != CallState::Incoming) return a;
@@ -34,7 +33,7 @@ index 607b7bc..305435c 100644
              if (!leg.Valid() || leg.codec.empty()) {
                  a.push_back(Respond(imsd::msg::BuildInviteResponse(ctx_, invite_, 488, "Not Acceptable Here", d_.itag)));
                  std::string why = !leg.Valid() ? "no usable audio line"
-@@ -497,21 +492,12 @@ export namespace imsd::engine {
+@@ -497,21 +492,12 @@
          }
  
          // UAS: the user answered. 200 OK with the SDP answer (the offer's own
@@ -59,7 +58,7 @@ index 607b7bc..305435c 100644
              // session timers: echo the caller's Session-Expires; with no
              // refresher stated, make the caller (uac) the refresher — its
              // re-INVITE/UPDATE refreshes get 200d by OnRequest.
-@@ -574,7 +560,7 @@ export namespace imsd::engine {
+@@ -574,7 +560,7 @@
                  // wanted — the user never hung up. Matters most when the sos
                  // attempt is answered at the wire just as the timeout fires:
                  // BYEing an answering PSAP is the worst possible outcome.
@@ -68,7 +67,7 @@ index 607b7bc..305435c 100644
                  a.push_back(StartMediaAct(leg));
                  state_ = CallState::Active;
                  a.push_back(StateAct("accepted"));
-@@ -598,10 +584,20 @@ export namespace imsd::engine {
+@@ -598,10 +584,20 @@
          std::vector<Action> OnRequest(std::string_view msg) {
              std::vector<Action> a;
              std::string_view method = Method(msg);
@@ -92,7 +91,7 @@ index 607b7bc..305435c 100644
              if (direction_ == Direction::Incoming && state_ == CallState::Incoming) {
                  if (method == "CANCEL") {
                      // the caller gave up: 200 the CANCEL transaction, 487 the
-@@ -620,21 +616,29 @@ export namespace imsd::engine {
+@@ -620,21 +616,29 @@
              }
              if (method == "UPDATE" || method == "INVITE") {
                  std::optional<std::string> ans;
@@ -120,12 +119,12 @@ index 607b7bc..305435c 100644
 +                    }
 +                    localSdp_ = BuildSdpAnswer(leg);
 +                    ans = localSdp_;
-+                    if (state_ == CallState::Active) {
++                    if (state_ != CallState::Terminated) {
 +                        answerSdp_ = std::string(body);
 +                        awaitingOfferAck_ = false;
-+                        if (!activeMedia_ || *activeMedia_ != leg)
-+                            updatedMedia = leg;
 +                    }
++                    if (state_ == CallState::Active && (!activeMedia_ || *activeMedia_ != leg))
++                        updatedMedia = leg;
 +                } else if (method == "INVITE") {
 +                    // RFC 3261 14.2: a re-INVITE without SDP requests our offer in 200 OK;
 +                    // the peer's answer arrives in ACK (above).
@@ -136,7 +135,7 @@ index 607b7bc..305435c 100644
                  // RFC 4028 §9: a 2xx to a refresh MUST echo Session-Expires,
                  // or the refresher treats the session as unrefreshed. KPN's
                  // B2BUA audits ~55 s into every call with such an UPDATE and
-@@ -647,6 +651,10 @@ export namespace imsd::engine {
+@@ -647,6 +651,10 @@
                      extra.push_back("Require: timer");
                  }
                  a.push_back(Respond(imsd::msg::BuildResponse200(ctx_, msg, ans ? std::optional<std::string_view>(*ans) : std::nullopt, extra)));
@@ -147,7 +146,7 @@ index 607b7bc..305435c 100644
              } else if (method == "BYE") {
                  a.push_back(Respond(imsd::msg::BuildResponse200(ctx_, msg)));
                  Append(a, Finish("remote-hangup", WithReason("remote BYE", msg)));
-@@ -809,6 +817,44 @@ export namespace imsd::engine {
+@@ -809,6 +817,44 @@
          std::set<std::string> pracked_;
          std::string answerSdp_;
          std::optional<int> dtmfPt_;    // the running leg's telephone-event pt, set at media start
@@ -192,7 +191,7 @@ index 607b7bc..305435c 100644
  
          // Fresh dialog identity for the current attempt. A fallback INVITE
          // after a final response is a new transaction AND a clean new dialog
-@@ -824,6 +870,10 @@ export namespace imsd::engine {
+@@ -824,6 +870,10 @@
              nextCseq_ = 2;
              pracked_.clear();
              answerSdp_.clear();
@@ -203,7 +202,7 @@ index 607b7bc..305435c 100644
              cancelled_ = false;
              userCancelled_ = false;
              answered_ = false;
-@@ -891,8 +941,8 @@ export namespace imsd::engine {
+@@ -891,8 +941,8 @@
              if (body.contains("m=audio")) answerSdp_ = std::string(body);
          }
  
@@ -214,7 +213,7 @@ index 607b7bc..305435c 100644
              MediaLeg leg;
              leg.remoteIp = ans.ip;
              leg.remotePort = ans.port < 0 ? 0 : ans.port;
-@@ -900,15 +950,19 @@ export namespace imsd::engine {
+@@ -900,15 +950,19 @@
              leg.octetAlign = ans.octetAlign;
              leg.codec = ans.codec;
              leg.dtmfPt = ans.dtmfPt;
@@ -237,7 +236,7 @@ index 607b7bc..305435c 100644
          // Terminate: state change, media teardown, deletion — in that order,
          // so the UI leaves the call page before the (slow) media teardown.
          // One journald line per teardown — who ended the call and why
-@@ -918,6 +972,8 @@ export namespace imsd::engine {
+@@ -918,6 +972,8 @@
          std::vector<Action> Finish(std::string_view reason, std::string_view detail = "") {
              state_ = CallState::Terminated;
              reason_ = std::string(reason);
@@ -246,7 +245,7 @@ index 607b7bc..305435c 100644
              std::vector<Action> a;
              a.push_back(LogAct(detail.empty() ? std::format("call {} ended: {}", uni_, reason) : std::format("call {} ended: {} — {}", uni_, reason, detail)));
              a.push_back(StateAct(reason));
-@@ -947,6 +1003,7 @@ export namespace imsd::engine {
+@@ -947,6 +1003,7 @@
              return a;
          }
          Action StartMediaAct(const MediaLeg& leg) {
@@ -255,10 +254,9 @@ index 607b7bc..305435c 100644
              Action a{Action::Type::StartMedia};
              a.media = leg;
 diff --git a/interfaces/Imsd-Sdp.cppm b/interfaces/Imsd-Sdp.cppm
-index 5ae7f36..a925b90 100644
 --- a/interfaces/Imsd-Sdp.cppm
 +++ b/interfaces/Imsd-Sdp.cppm
-@@ -78,6 +78,7 @@ export namespace imsd::sdp {
+@@ -78,6 +78,7 @@
          std::string local;              // connection address (v4 or v6)
          int rtpPort = 0;
          std::uint64_t sessionId = 0;    // o= sess-id/version; caller randomizes
@@ -266,7 +264,7 @@ index 5ae7f36..a925b90 100644
          bool precond = false;           // IR.92 QoS preconditions block
          std::string currRemote = "none";  // a=curr:qos remote <this>
          std::vector<std::string> codecs;  // offered codecs in order; empty = AMR-WB, AMR
-@@ -107,7 +108,7 @@ export namespace imsd::sdp {
+@@ -107,7 +108,7 @@
          std::string ipver = Is6(o.local) ? "IP6" : "IP4";
          std::string s;
          s += "v=0\r\n";
@@ -275,7 +273,7 @@ index 5ae7f36..a925b90 100644
          s += "s=-\r\n";
          s += std::format("c=IN {} {}\r\n", ipver, o.local);
          s += "t=0 0\r\n";
-@@ -317,6 +318,7 @@ export namespace imsd::sdp {
+@@ -317,6 +318,7 @@
          std::string local;              // connection address (v4 or v6)
          int rtpPort = 0;
          std::uint64_t sessionId = 0;    // o= sess-id/version; caller randomizes
@@ -283,7 +281,7 @@ index 5ae7f36..a925b90 100644
          int payloadType = 97;           // the offer's pt for the chosen codec
          bool octetAlign = true;         // mirror of the offer's mode (AMR codecs only)
          std::string codec = "AMR-WB";   // "AMR-WB" | "AMR" | "PCMA" | "PCMU"
-@@ -335,7 +337,7 @@ export namespace imsd::sdp {
+@@ -335,7 +337,7 @@
          int as = s.codec == "AMR-WB" ? 41 : (s.codec == "AMR" ? 30 : 80);
          std::string out;
          out += "v=0\r\n";
@@ -293,10 +291,9 @@ index 5ae7f36..a925b90 100644
          out += std::format("c=IN {} {}\r\n", ipver, s.local);
          out += "t=0 0\r\n";
 diff --git a/tests/Engine/main.cpp b/tests/Engine/main.cpp
-index 4d1ab5f..8a49b28 100644
 --- a/tests/Engine/main.cpp
 +++ b/tests/Engine/main.cpp
-@@ -2245,6 +2245,105 @@ int main() {
+@@ -2245,6 +2245,148 @@
          }
      }
  
@@ -397,6 +394,49 @@ index 4d1ab5f..8a49b28 100644
 +        const Action* u200 = Responded(au, "SIP/2.0 200 OK");
 +        Check(u200 != nullptr && u200->text.contains("Content-Length: 0\r\n") && !u200->text.contains("m=audio"),
 +              "outgoing call answers bodyless UPDATE with a bodyless 200 OK");
++    }
++
++    // ---- outgoing early-dialog UPDATE with SDP updates the media leg used on 200 OK
++    {
++        imsd::util::Rng rng(93);
++        CallMachine m(c, rng, "ims-call-early-upd", "1233", 50004, false);
++        m.Start();
++        m.OnInviteResponse(
++            std::format("SIP/2.0 183 Session Progress\r\n"
++                        "Via: SIP/2.0/UDP [2001:db8::db43]:45061;branch=z9hG4bKe1\r\n"
++                        "From: <sip:+31611111111@ims>;tag=it\r\n"
++                        "To: <sip:1233@ims>;tag=remote8\r\n"
++                        "Call-ID: {}\r\nCSeq: 1 INVITE\r\n"
++                        "Contact: <sip:gw@[2001:db8::105]:5100>\r\nContent-Length: 0\r\n\r\n",
++                        m.CallId()));
++        std::string earlySdp =
++            "v=0\r\no=- 77 77 IN IP6 2001:db8::555\r\ns=-\r\n"
++            "c=IN IP6 2001:db8::555\r\nt=0 0\r\n"
++            "m=audio 41002 RTP/AVP 99 101\r\n"
++            "a=rtpmap:99 AMR/8000/1\r\na=fmtp:99 octet-align=1\r\n"
++            "a=rtpmap:101 telephone-event/8000\r\n";
++        std::string earlyUpd = std::format(
++            "UPDATE sip:001010123456789@[2001:db8::db43]:45061 SIP/2.0\r\n"
++            "Via: SIP/2.0/TCP [2001:db8::105]:5100;branch=z9hG4bKu93\r\n"
++            "From: <sip:1233@ims>;tag=remote8\r\n"
++            "To: <sip:+31611111111@ims>;tag=it\r\n"
++            "Call-ID: {}\r\nCSeq: 2 UPDATE\r\n"
++            "Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{}",
++            m.CallId(), earlySdp.size(), earlySdp);
++        auto au = m.OnRequest(earlyUpd);
++        Check(Responded(au, "SIP/2.0 200 OK") != nullptr, "early-dialog UPDATE gets 200 OK");
++        Check(!Has(au, Action::Type::StartMedia), "early-dialog UPDATE does not start media before 200 OK");
++        auto a200 = m.OnInviteResponse(
++            std::format("SIP/2.0 200 OK\r\n"
++                        "Via: SIP/2.0/UDP [2001:db8::db43]:45061;branch=z9hG4bKe1\r\n"
++                        "From: <sip:+31611111111@ims>;tag=it\r\n"
++                        "To: <sip:1233@ims>;tag=remote8\r\n"
++                        "Call-ID: {}\r\nCSeq: 1 INVITE\r\n"
++                        "Contact: <sip:gw@[2001:db8::105]:5100>\r\nContent-Length: 0\r\n\r\n",
++                        m.CallId()));
++        const Action* med = Find(a200, Action::Type::StartMedia);
++        Check(med && med->media.remoteIp == "2001:db8::555" && med->media.remotePort == 41002 && med->media.codec == "AMR",
++              "bodyless 200 OK uses SDP negotiated during early-dialog UPDATE");
 +    }
 +
      if (Failures == 0) std::println("Engine: all tests passed");

@@ -78,6 +78,7 @@ gnss_server_remove_client (GnssServer *server, GnssClientContext *client)
         return;
 
     client->removed = TRUE;
+    client->server = NULL;
 
     if (client->cancellable)
         g_cancellable_cancel (client->cancellable);

@@ -27,7 +27,7 @@ finish_request (GTask *task, GError *error)
         request->indication_id = 0;
     }
     if (request->cancelled_id) {
-        g_signal_handler_disconnect (cancellable, request->cancelled_id);
+        g_cancellable_disconnect (cancellable, request->cancelled_id);
         request->cancelled_id = 0;
     }
     if (request->timeout_id) {
@@ -55,6 +55,9 @@ static void
 request_cancelled (GCancellable *cancellable, gpointer data)
 {
     (void)cancellable;
+    GnssRequest *request = g_task_get_task_data (G_TASK (data));
+    /* Never call g_cancellable_disconnect() from inside the cancelled signal handler. */
+    request->cancelled_id = 0;
     finish_request (data, g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
                                              "LOC request cancelled"));
 }
@@ -94,12 +97,10 @@ gnss_request_new (QmiClientLoc *client, const gchar *signal, guint timeout_ms,
     request->indication_id = g_signal_connect (client, signal, G_CALLBACK (request_indication), task);
     request->timeout_id = g_timeout_add_full (G_PRIORITY_DEFAULT, timeout_ms, request_timeout,
                                              g_object_ref (task), g_object_unref);
-    if (cancellable) {
-        request->cancelled_id = g_signal_connect (cancellable, "cancelled",
-                                                G_CALLBACK (request_cancelled), task);
-        if (g_cancellable_is_cancelled (cancellable))
-            request_cancelled (cancellable, task);
-    }
+    if (cancellable)
+        request->cancelled_id = g_cancellable_connect (cancellable,
+                                                       G_CALLBACK (request_cancelled),
+                                                       task, NULL);
     return task;
 }
 

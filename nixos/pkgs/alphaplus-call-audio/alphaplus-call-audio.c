@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <alsa/asoundlib.h>
+#include <glib-unix.h>
 #include <libmm-glib.h>
 
 #define OPEN_RETRY_DELAY_MS 500
@@ -7,11 +8,21 @@
 
 struct call_audio {
 	MMManager *manager;
+	GMainLoop *loop;
 	snd_pcm_t *playback;
 	snd_pcm_t *capture;
 	guint update;
 	guint retry;
 	guint retry_count;
+	guint64 query_generation;
+	guint pending_queries;
+	gboolean found_active_call;
+	gboolean shutting_down;
+};
+
+struct voice_query {
+	struct call_audio *audio;
+	guint64 generation;
 };
 
 static void cancel_retry(struct call_audio *audio)
@@ -43,36 +54,6 @@ static int open_voice_pcm(snd_pcm_t **pcm, snd_pcm_stream_t stream)
 				  0, 512000);
 }
 
-static gboolean has_audio_call(MMManager *manager)
-{
-	g_autolist(GDBusObject) modems =
-		g_dbus_object_manager_get_objects(G_DBUS_OBJECT_MANAGER(manager));
-
-	for (GList *iter = modems; iter; iter = iter->next) {
-		MMModemVoice *voice = mm_object_peek_modem_voice(MM_OBJECT(iter->data));
-		g_autoptr(GError) error = NULL;
-		g_autolist(MMCall) calls = NULL;
-
-		if (!voice)
-			continue;
-
-		calls = mm_modem_voice_list_calls_sync(voice, NULL, &error);
-		if (error) {
-			g_warning("Could not read modem calls: %s", error->message);
-			continue;
-		}
-
-		for (GList *call = calls; call; call = call->next) {
-			MMCallState state = mm_call_get_state(MM_CALL(call->data));
-
-			if (state == MM_CALL_STATE_ACTIVE || state == MM_CALL_STATE_RINGING_OUT)
-				return TRUE;
-		}
-	}
-
-	return FALSE;
-}
-
 static gboolean update_audio(gpointer data);
 
 static gboolean retry_audio(gpointer data)
@@ -80,30 +61,31 @@ static gboolean retry_audio(gpointer data)
 	struct call_audio *audio = data;
 
 	audio->retry = 0;
-	if (!audio->update)
+	if (!audio->shutting_down && !audio->update)
 		audio->update = g_idle_add(update_audio, audio);
 	return G_SOURCE_REMOVE;
 }
 
-static gboolean update_audio(gpointer data)
+static void apply_audio_state(struct call_audio *audio, gboolean active_call)
 {
-	struct call_audio *audio = data;
 	int ret;
 
-	audio->update = 0;
-	if (!has_audio_call(audio->manager)) {
+	if (audio->shutting_down)
+		return;
+
+	if (!active_call) {
 		if (audio->playback) {
 			stop_audio(audio);
 			g_message("Stopped the modem voice audio path");
 		} else {
 			cancel_retry(audio);
 		}
-		return G_SOURCE_REMOVE;
+		return;
 	}
 
 	if (audio->playback) {
 		cancel_retry(audio);
-		return G_SOURCE_REMOVE;
+		return;
 	}
 
 	ret = open_voice_pcm(&audio->playback, SND_PCM_STREAM_PLAYBACK);
@@ -122,13 +104,71 @@ static gboolean update_audio(gpointer data)
 		cancel_retry(audio);
 		g_message("Started the modem voice audio path");
 	}
+}
+
+static void on_calls_listed(GObject *source, GAsyncResult *res, gpointer data)
+{
+	g_autofree struct voice_query *query = data;
+	struct call_audio *audio = query->audio;
+	g_autoptr(GError) error = NULL;
+	g_autolist(MMCall) calls = mm_modem_voice_list_calls_finish(MM_MODEM_VOICE(source), res, &error);
+
+	if (query->generation != audio->query_generation || audio->shutting_down)
+		return;
+
+	if (error) {
+		g_warning("Could not read modem calls: %s", error->message);
+	} else {
+		for (GList *call = calls; call; call = call->next) {
+			MMCallState state = mm_call_get_state(MM_CALL(call->data));
+			if (state == MM_CALL_STATE_ACTIVE || state == MM_CALL_STATE_RINGING_OUT) {
+				audio->found_active_call = TRUE;
+				break;
+			}
+		}
+	}
+
+	if (--audio->pending_queries == 0)
+		apply_audio_state(audio, audio->found_active_call);
+}
+
+static gboolean update_audio(gpointer data)
+{
+	struct call_audio *audio = data;
+	g_autolist(GDBusObject) modems = NULL;
+
+	audio->update = 0;
+	if (audio->shutting_down)
+		return G_SOURCE_REMOVE;
+
+	audio->query_generation++;
+	audio->pending_queries = 0;
+	audio->found_active_call = FALSE;
+
+	modems = g_dbus_object_manager_get_objects(G_DBUS_OBJECT_MANAGER(audio->manager));
+	for (GList *iter = modems; iter; iter = iter->next) {
+		MMModemVoice *voice = mm_object_peek_modem_voice(MM_OBJECT(iter->data));
+		struct voice_query *query;
+
+		if (!voice)
+			continue;
+
+		query = g_new(struct voice_query, 1);
+		query->audio = audio;
+		query->generation = audio->query_generation;
+		audio->pending_queries++;
+		mm_modem_voice_list_calls(voice, NULL, on_calls_listed, query);
+	}
+
+	if (audio->pending_queries == 0)
+		apply_audio_state(audio, FALSE);
 
 	return G_SOURCE_REMOVE;
 }
 
 static void queue_update(struct call_audio *audio)
 {
-	if (!audio->update)
+	if (!audio->shutting_down && !audio->update)
 		audio->update = g_idle_add(update_audio, audio);
 }
 
@@ -137,17 +177,31 @@ static void on_call_signal(GDBusConnection *connection, const gchar *sender,
 			   const gchar *signal, GVariant *parameters,
 			   gpointer data)
 {
+	(void)connection; (void)sender; (void)path;
+	(void)interface; (void)signal; (void)parameters;
 	queue_update(data);
 }
 
 static void on_owner_changed(GObject *object, GParamSpec *property, gpointer data)
 {
+	(void)object; (void)property;
 	queue_update(data);
 }
 
 static void on_object_changed(GDBusObjectManager *manager, GDBusObject *object, gpointer data)
 {
+	(void)manager; (void)object;
 	queue_update(data);
+}
+
+static gboolean on_shutdown_signal(gpointer data)
+{
+	struct call_audio *audio = data;
+
+	audio->shutting_down = TRUE;
+	if (audio->loop)
+		g_main_loop_quit(audio->loop);
+	return G_SOURCE_REMOVE;
 }
 
 int main(void)
@@ -157,6 +211,7 @@ int main(void)
 	g_autoptr(MMManager) manager = NULL;
 	g_autoptr(GMainLoop) loop = NULL;
 	struct call_audio audio = {};
+	guint call_sub, voice_sub, sigint, sigterm;
 
 	if (bus)
 		manager = mm_manager_new_sync(bus, G_DBUS_OBJECT_MANAGER_CLIENT_FLAGS_DO_NOT_AUTO_START,
@@ -166,19 +221,34 @@ int main(void)
 		return EXIT_FAILURE;
 	}
 
+	loop = g_main_loop_new(NULL, FALSE);
 	audio.manager = manager;
+	audio.loop = loop;
+
 	g_signal_connect(manager, "notify::name-owner", G_CALLBACK(on_owner_changed), &audio);
 	g_signal_connect(manager, "object-added", G_CALLBACK(on_object_changed), &audio);
 	g_signal_connect(manager, "object-removed", G_CALLBACK(on_object_changed), &audio);
-	g_dbus_connection_signal_subscribe(bus, MM_DBUS_SERVICE, MM_DBUS_INTERFACE_CALL,
-					   "StateChanged", NULL, NULL,
-					   G_DBUS_SIGNAL_FLAGS_NONE, on_call_signal, &audio, NULL);
-	g_dbus_connection_signal_subscribe(bus, MM_DBUS_SERVICE, MM_DBUS_INTERFACE_MODEM_VOICE,
-					   NULL, NULL, NULL,
-					   G_DBUS_SIGNAL_FLAGS_NONE, on_call_signal, &audio, NULL);
+	call_sub = g_dbus_connection_signal_subscribe(bus, MM_DBUS_SERVICE, MM_DBUS_INTERFACE_CALL,
+						      "StateChanged", NULL, NULL,
+						      G_DBUS_SIGNAL_FLAGS_NONE, on_call_signal, &audio, NULL);
+	voice_sub = g_dbus_connection_signal_subscribe(bus, MM_DBUS_SERVICE, MM_DBUS_INTERFACE_MODEM_VOICE,
+						       NULL, NULL, NULL,
+						       G_DBUS_SIGNAL_FLAGS_NONE, on_call_signal, &audio, NULL);
+	sigint = g_unix_signal_add(SIGINT, on_shutdown_signal, &audio);
+	sigterm = g_unix_signal_add(SIGTERM, on_shutdown_signal, &audio);
 
 	queue_update(&audio);
-	loop = g_main_loop_new(NULL, FALSE);
 	g_main_loop_run(loop);
+
+	audio.shutting_down = TRUE;
+	if (audio.update) {
+		g_source_remove(audio.update);
+		audio.update = 0;
+	}
+	g_source_remove(sigint);
+	g_source_remove(sigterm);
+	g_dbus_connection_signal_unsubscribe(bus, call_sub);
+	g_dbus_connection_signal_unsubscribe(bus, voice_sub);
+	stop_audio(&audio);
 	return EXIT_SUCCESS;
 }

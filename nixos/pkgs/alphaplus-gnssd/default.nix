@@ -28,9 +28,7 @@ stdenv.mkDerivation {
     pkg-config
   ];
 
-  mesonFlags = [
-    "-Dsystemd_units=false"
-  ];
+  doCheck = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
 
   buildInputs = [
     glib

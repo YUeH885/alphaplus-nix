@@ -77,7 +77,7 @@ operation_unref (XtraOperation *operation)
     if (--operation->refs)
         return;
     if (operation->parent_cancelled_id)
-        g_signal_handler_disconnect (operation->parent, operation->parent_cancelled_id);
+        g_cancellable_disconnect (operation->parent, operation->parent_cancelled_id);
     if (operation->temp_path)
         g_unlink (operation->temp_path);
     g_free (operation->temp_path);
@@ -110,8 +110,9 @@ finish_operation (XtraOperation *operation, gboolean success, const gchar *messa
 static void
 parent_cancelled (GCancellable *parent, gpointer data)
 {
-    (void)parent;
     XtraOperation *operation = data;
+    if (parent)
+        operation->parent_cancelled_id = 0;
     g_cancellable_cancel (operation->cancellable);
     if (operation->process)
         g_subprocess_force_exit (operation->process);
@@ -377,7 +378,8 @@ gnss_xtra_update_and_inject (GnssXtra *xtra, QmiClientLoc *client, GCancellable 
     operation->cancellable = g_cancellable_new ();
     if (cancellable) {
         operation->parent = g_object_ref (cancellable);
-        operation->parent_cancelled_id = g_signal_connect (cancellable, "cancelled", G_CALLBACK (parent_cancelled), operation);
+        operation->parent_cancelled_id = g_cancellable_connect (
+            cancellable, G_CALLBACK (parent_cancelled), operation, NULL);
     }
     xtra->operation = operation;
     /* Keep the operation alive if setup fails before the first asynchronous call. */

@@ -47,16 +47,4 @@ executable(
   install_dir: get_option('bindir'),
 )
 
-if get_option('systemd_units')
-  install_data(
-    'sysusers.d/alphaplus-gnss.conf',
-    install_dir: 'lib/sysusers.d',
-  )
-
-  install_data(
-    'systemd/alphaplus-gnssd.service',
-    install_dir: 'lib/systemd/system',
-  )
-endif
-
 subdir('tests')

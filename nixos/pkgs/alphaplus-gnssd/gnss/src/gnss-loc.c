@@ -853,7 +853,8 @@ inject_time (LocConnection *connection)
         g_debug ("[LOC] UTC assistance deferred: system clock is unsynchronized");
         return;
     }
-    guint64 uncertainty = ((guint64)MAX (clock.maxerror, clock.esterror) + 999) / 1000 + 1;
+    glong max_err = MAX (0L, MAX (clock.maxerror, clock.esterror));
+    guint64 uncertainty = ((guint64)max_err + 999) / 1000 + 1;
     if (uncertainty > G_MAXUINT32) {
         g_warning ("[LOC] UTC uncertainty exceeds protocol range");
         return;
@@ -1016,6 +1017,7 @@ gnss_loc_stop_session (GnssLoc *loc)
     connection->stop_pending = TRUE;
     /* A later Start must observe readiness for its own engine activation. */
     connection->engine_on = FALSE;
+    gnss_xtra_cancel (connection->xtra);
     if (loc->assist) {
         if (gnss_assist_is_busy (loc->assist))
             connection->position_pending = FALSE;

@@ -17,6 +17,7 @@ typedef struct {
     GnssServer *server;
     GnssLoc *loc;
     GDBusConnection *dbus;
+    GCancellable *dbus_cancellable;
     guint sleep_sub_id;
     guint deadline_id;
     guint sleep_delay_ms;
@@ -29,6 +30,7 @@ typedef struct {
     gboolean pausing;
     gboolean paused;
     gboolean shutdown;
+    gboolean quit_requested;
     gint exit_status;
 } GnssDaemon;
 
@@ -100,8 +102,10 @@ settle (GnssDaemon *daemon)
     if (!daemon->cleanup_required)
         return;
     if (daemon->paused) {
-        if (daemon->shutdown && !daemon->inhibitor_pending)
+        if (daemon->shutdown && !daemon->inhibitor_pending) {
+            daemon->quit_requested = TRUE;
             g_main_loop_quit (daemon->loop);
+        }
         return;
     }
     if (!daemon->pausing && (daemon->sm.state == GNSS_STATE_SUSPENDED ||
@@ -129,6 +133,8 @@ begin_shutdown (GnssDaemon *daemon, gboolean failed)
     if (!daemon->shutdown) {
         daemon->shutdown = TRUE;
         daemon->cleanup_required = TRUE;
+        if (daemon->dbus_cancellable)
+            g_cancellable_cancel (daemon->dbus_cancellable);
         apply_action (daemon, gnss_state_on_suspend (&daemon->sm));
         if (!daemon->deadline_id && !daemon->paused)
             daemon->deadline_id = g_timeout_add (12000, cleanup_deadline, daemon);
@@ -262,6 +268,53 @@ on_server_client_count (guint count, gpointer data)
     settle (daemon);
 }
 
+static void
+on_login_proxy_ready (GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    GnssDaemon *daemon = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusProxy) login = g_dbus_proxy_new_finish (result, &error);
+    if (daemon->shutdown)
+        return;
+    if (login) {
+        g_autoptr(GVariant) delay = g_dbus_proxy_get_cached_property (login, "InhibitDelayMaxUSec");
+        if (delay) {
+            guint64 delay_ms = g_variant_get_uint64 (delay) / 1000;
+            daemon->sleep_delay_ms = delay_ms > CLEANUP_RESERVE_MS ?
+                (guint)MIN (delay_ms - CLEANUP_RESERVE_MS, G_MAXUINT) : 1;
+        }
+    } else if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_warning ("Could not read logind sleep delay: %s", error->message);
+    }
+}
+
+static void
+on_dbus_ready (GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    GnssDaemon *daemon = data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_finish (result, &error);
+    if (daemon->shutdown)
+        return;
+    if (!bus) {
+        if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            g_warning ("Could not connect to system D-Bus: %s", error->message);
+        return;
+    }
+    daemon->dbus = g_steal_pointer (&bus);
+    daemon->sleep_sub_id = g_dbus_connection_signal_subscribe (
+        daemon->dbus, "org.freedesktop.login1", "org.freedesktop.login1.Manager",
+        "PrepareForSleep", "/org/freedesktop/login1", NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+        on_prepare_for_sleep, daemon, NULL);
+    take_sleep_inhibitor (daemon);
+    g_dbus_proxy_new (daemon->dbus, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL,
+                      "org.freedesktop.login1", "/org/freedesktop/login1",
+                      "org.freedesktop.login1.Manager", daemon->dbus_cancellable,
+                      on_login_proxy_ready, daemon);
+}
+
 static gboolean
 on_unix_signal (gpointer data)
 {
@@ -317,30 +370,8 @@ main (int argc, char **argv)
     daemon.loc = gnss_loc_new ();
     gnss_loc_set_callbacks (daemon.loc, on_loc_nmea, on_loc_ready, on_loc_session,
                             on_loc_error, &daemon);
-    daemon.dbus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, NULL, &error);
-    if (daemon.dbus) {
-        g_autoptr(GDBusProxy) login = g_dbus_proxy_new_sync (
-            daemon.dbus, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL, "org.freedesktop.login1",
-            "/org/freedesktop/login1", "org.freedesktop.login1.Manager", NULL, &error);
-        g_autoptr(GVariant) delay = login ? g_dbus_proxy_get_cached_property (login, "InhibitDelayMaxUSec") : NULL;
-        if (delay) {
-            guint64 delay_ms = g_variant_get_uint64 (delay) / 1000;
-            daemon.sleep_delay_ms = delay_ms > CLEANUP_RESERVE_MS ?
-                (guint)MIN (delay_ms - CLEANUP_RESERVE_MS, G_MAXUINT) : 1;
-        }
-        if (error) {
-            g_warning ("Could not read logind sleep delay: %s", error->message);
-            g_clear_error (&error);
-        }
-        daemon.sleep_sub_id = g_dbus_connection_signal_subscribe (
-            daemon.dbus, "org.freedesktop.login1", "org.freedesktop.login1.Manager",
-            "PrepareForSleep", "/org/freedesktop/login1", NULL, G_DBUS_SIGNAL_FLAGS_NONE,
-            on_prepare_for_sleep, &daemon, NULL);
-        take_sleep_inhibitor (&daemon);
-    } else {
-        g_warning ("Could not connect to system D-Bus: %s", error->message);
-        g_clear_error (&error);
-    }
+    daemon.dbus_cancellable = g_cancellable_new ();
+    g_bus_get (G_BUS_TYPE_SYSTEM, daemon.dbus_cancellable, on_dbus_ready, &daemon);
     guint sigint = g_unix_signal_add (SIGINT, on_unix_signal, &daemon);
     guint sigterm = g_unix_signal_add (SIGTERM, on_unix_signal, &daemon);
     int notified = sd_notify (0, "READY=1");
@@ -348,13 +379,17 @@ main (int argc, char **argv)
         g_warning ("Could not notify service readiness: %s", g_strerror (-notified));
         begin_shutdown (&daemon, TRUE);
     }
-    g_main_loop_run (daemon.loop);
+    if (!daemon.quit_requested)
+        g_main_loop_run (daemon.loop);
     g_source_remove (sigint);
     g_source_remove (sigterm);
     clear_deadline (&daemon);
+    if (daemon.dbus_cancellable)
+        g_cancellable_cancel (daemon.dbus_cancellable);
     if (daemon.sleep_sub_id)
         g_dbus_connection_signal_unsubscribe (daemon.dbus, daemon.sleep_sub_id);
     release_inhibitor (&daemon);
+    g_clear_object (&daemon.dbus_cancellable);
     g_clear_object (&daemon.dbus);
     gnss_server_set_client_count_callback (daemon.server, NULL, NULL);
     gnss_server_free (daemon.server);

@@ -97,7 +97,7 @@ operation_unref (AssistOperation *operation)
     if (--operation->refs)
         return;
     if (operation->parent_cancelled_id)
-        g_signal_handler_disconnect (operation->parent, operation->parent_cancelled_id);
+        g_cancellable_disconnect (operation->parent, operation->parent_cancelled_id);
     if (operation->idle_id)
         g_source_remove (operation->idle_id);
     g_clear_object (&operation->process);
@@ -114,8 +114,9 @@ operation_unref (AssistOperation *operation)
 static void
 parent_cancelled (GCancellable *parent, gpointer data)
 {
-    (void)parent;
     AssistOperation *operation = data;
+    if (parent)
+        operation->parent_cancelled_id = 0;
     g_cancellable_cancel (operation->cancellable);
     if (operation->process)
         g_subprocess_force_exit (operation->process);
@@ -165,7 +166,7 @@ load_cache (GnssAssist *assist)
     assist->fix_lon = lon;
     assist->fix_uncertainty = (gfloat)MAX (unc, 1.0);
     assist->fix_timestamp_ms = ts;
-    assist->last_save_ms = ts;
+    assist->last_save_ms = 0;
 }
 
 static gboolean
@@ -374,7 +375,7 @@ cache_cell_result (GnssAssist *assist, const gchar *key, gboolean hit,
 {
     g_free (assist->cell_key);
     assist->cell_key = g_strdup (key);
-    assist->cell_lookup_ms = (guint64)(g_get_real_time () / 1000);
+    assist->cell_lookup_ms = (guint64)(g_get_monotonic_time () / 1000);
     assist->cell_hit = hit;
     if (hit && pos)
         assist->cell_pos = *pos;
@@ -453,14 +454,14 @@ query_beacondb_cell (AssistOperation *operation, const gchar *radio_type,
     operation->cell_key = g_strdup_printf ("%s:%u:%u:%" G_GUINT64_FORMAT ":%" G_GUINT64_FORMAT,
                                            radio_type, mcc, mnc, area, cell_id);
 
-    guint64 now_ms = (guint64)(g_get_real_time () / 1000);
+    guint64 now_mono_ms = (guint64)(g_get_monotonic_time () / 1000);
     if (g_strcmp0 (assist->cell_key, operation->cell_key) == 0) {
-        guint64 age_ms = now_ms > assist->cell_lookup_ms ? now_ms - assist->cell_lookup_ms : 0;
+        guint64 age_ms = now_mono_ms > assist->cell_lookup_ms ? now_mono_ms - assist->cell_lookup_ms : 0;
         guint64 ttl = assist->cell_hit ? CELL_HIT_TTL_MS : CELL_MISS_TTL_MS;
         if (age_ms < ttl) {
             if (assist->cell_hit) {
                 GnssAssistPosition pos = assist->cell_pos;
-                pos.timestamp_ms = now_ms;
+                pos.timestamp_ms = (guint64)(g_get_real_time () / 1000);
                 finish_operation (operation, &pos);
             } else {
                 finish_with_cached_fallback (operation);
@@ -478,13 +479,14 @@ query_beacondb_cell (AssistOperation *operation, const gchar *radio_type,
 
     g_autoptr(GError) error = NULL;
     operation->process = g_subprocess_new (
-        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error,
+        G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+        &error,
         "/usr/bin/curl",
         "--silent", "--show-error", "--fail", "--proto", "=https",
         "--user-agent", "alphaplus-gnssd/" DAEMON_VERSION " (Linux; aarch64; LG-G820N)",
         "--connect-timeout", "5", "--max-time", "10", "--max-filesize", "65536",
         "-H", "Content-Type: application/json",
-        "--data-raw", operation->payload,
+        "--data-binary", "@-",
         "--url", BEACONDB_URL, NULL);
     if (!operation->process) {
         g_debug ("[ASSIST] Failed to spawn curl: %s", error->message);
@@ -492,7 +494,7 @@ query_beacondb_cell (AssistOperation *operation, const gchar *radio_type,
         return;
     }
 
-    g_subprocess_communicate_utf8_async (operation->process, NULL, operation->cancellable,
+    g_subprocess_communicate_utf8_async (operation->process, operation->payload, operation->cancellable,
                                          beacondb_done, operation_ref (operation));
 }
 
@@ -732,9 +734,9 @@ gnss_assist_record_fix (GnssAssist *assist, gdouble latitude, gdouble longitude,
     assist->fix_timestamp_ms = timestamp_ms;
     assist->fix_dirty = TRUE;
 
-    guint64 now_ms = (guint64)(g_get_real_time () / 1000);
+    guint64 now_mono_ms = (guint64)(g_get_monotonic_time () / 1000);
     if (!assist->last_save_ms || moved ||
-        (now_ms > assist->last_save_ms && now_ms - assist->last_save_ms >= FIX_SAVE_INTERVAL_MS))
+        (now_mono_ms > assist->last_save_ms && now_mono_ms - assist->last_save_ms >= FIX_SAVE_INTERVAL_MS))
         gnss_assist_flush_cache (assist);
 }
 
@@ -756,7 +758,7 @@ gnss_assist_flush_cache (GnssAssist *assist)
     g_autofree gchar *data = g_key_file_to_data (keyfile, &len, NULL);
     if (data && g_file_set_contents (assist->cache_path, data, (gssize)len, NULL)) {
         assist->fix_dirty = FALSE;
-        assist->last_save_ms = (guint64)(g_get_real_time () / 1000);
+        assist->last_save_ms = (guint64)(g_get_monotonic_time () / 1000);
     }
 }
 
@@ -775,8 +777,8 @@ gnss_assist_request_position (GnssAssist *assist, GCancellable *cancellable)
     operation->cancellable = g_cancellable_new ();
     if (cancellable) {
         operation->parent = g_object_ref (cancellable);
-        operation->parent_cancelled_id = g_signal_connect (
-            cancellable, "cancelled", G_CALLBACK (parent_cancelled), operation);
+        operation->parent_cancelled_id = g_cancellable_connect (
+            cancellable, G_CALLBACK (parent_cancelled), operation, NULL);
     }
     assist->operation = operation;
 
