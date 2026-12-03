@@ -17,6 +17,7 @@ in
   imports = [
     ./kernel.nix
     ./firmware.nix
+    ./face3d.nix
     ./modem.nix
     ./audio.nix
     ./sensors.nix

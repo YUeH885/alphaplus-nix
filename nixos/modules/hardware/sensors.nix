@@ -44,6 +44,7 @@ in
   services.udev.packages = [
     (pkgs.writeTextDir "lib/udev/rules.d/60-hexagonrpcd.rules" ''
       ACTION=="add", SUBSYSTEM=="misc", KERNEL=="fastrpc-*", OWNER="fastrpc", GROUP="fastrpc", MODE="0660"
+      SUBSYSTEM=="misc", KERNEL=="fastrpc-cdsp-secure", TAG+="systemd"
     '')
   ];
 
@@ -81,6 +82,25 @@ in
       StateDirectory = "alphaplus/sensors";
       StateDirectoryMode = "0750";
       ReadWritePaths = [ "/var/lib/alphaplus/sensors" ];
+      Restart = "on-failure";
+      RestartSec = "2s";
+    };
+  };
+
+  systemd.services.alphaplus-cdsp-listener = {
+    description = "CDSP root protection domain FastRPC listener";
+    after = [
+      "local-fs.target"
+      "dev-fastrpc\\x2dcdsp\\x2dsecure.device"
+    ];
+    bindsTo = [ "dev-fastrpc\\x2dcdsp\\x2dsecure.device" ];
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "notify";
+      NotifyAccess = "main";
+      User = "fastrpc";
+      Group = "fastrpc";
+      ExecStart = "${pkgs.hexagonrpc}/bin/hexagonrpcd -f /dev/fastrpc-cdsp-secure -d cdsp -R ${dspAssets}/share/qcom/sm8150/LG/alphaplus";
       Restart = "on-failure";
       RestartSec = "2s";
     };
