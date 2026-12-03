@@ -3,11 +3,11 @@
     "linux-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796305780,
-        "narHash": "sha256-PGMW/hUTnb4n1SAbtqxVHJp5/lYa+0syDcvNut3KH5Q=",
+        "lastModified": 1796310963,
+        "narHash": "sha256-NtifB0U5Id5hZx4JB4dciaMruzhhQ5FCSQIY+4oF5sU=",
         "owner": "YUeH885",
         "repo": "linux",
-        "rev": "142d4aab6488fa3e472876af99255956180e1318",
+        "rev": "0d54ba204faa27ea511ea5a6e512cf529a466888",
         "type": "github"
       },
       "original": {
