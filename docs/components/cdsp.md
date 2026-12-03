@@ -9,9 +9,11 @@
 
 原厂 CDSP 固件会启动静态 Face3D 保护域。它等待原厂 Proxy 创建 `P2M_BOX`，等待路径上的定时器调用失败会使线程持续轮询，QuRT 因此无法进入全线程等待状态。
 
-[Face3D 服务](../../nixos/modules/hardware/face3d.nix) 在 CDSP FastRPC listener 就绪后经 QSEECom 启动原厂签名的 `seccam64` 和 `faceid64`，再打开原厂 HAL。服务从 `vendor_b` 和 `system_b` 只读加载 Android 运行时、HAL 和模型，从 `drm:/tof/pmd.spc` 只读加载本机的 ToF 校准。共享缓冲区遵循原厂 ION 页边界，保护缓冲区分配给 `CP_CDSP`。HAL 完成 Proxy、深度和 SDK 初始化后释放计算投票。SM8150 内核为 CDSP 内存互连保留原厂 `1 MiB/s` 的运行态投票。
+[Face3D 服务](../../nixos/modules/hardware/face3d.nix) 默认启用，在 CDSP FastRPC listener 就绪后加载原厂签名的 `seccam64` 和 `faceid64`。原生 Linux 客户端经 QSEECom 建立会话和注册 `CP_CDSP` 保护缓冲区，再向 `faceid64` 分块上传模型与校准数据。本机 ToF 校准来自只读挂载的 `drm:/tof/pmd.spc`。原厂 `LibFFE.fr3d` 模型、`libface_proxy_skel.so` 及其两项 CDSP 依赖随 Nix 包提供。
 
-默认启用 `alphaplus.hardware.face3d.enable`。运行 `journalctl -b -u alphaplus-face3d` 可查看初始化结果，通过 `/sys/kernel/debug/qcom_stats/cdsp` 的 `Count` 与 `Accumulated Duration` 可确认 CDSP 进入深度睡眠及其驻留时间。
+客户端经 FastRPC 完成 Proxy、深度和 SDK 初始化后释放计算投票。SM8150 内核为 CDSP 内存互连保留原厂 `1 MiB/s` 的运行态投票。
+
+退出时，客户端关闭 `faceid64` 会话、释放 FastRPC 句柄与保护缓冲区，但不调用 `face_proxy_finalize`（该方法在当前主线 FastRPC 驱动下会触发静态 Face3D 保护域缓存清理异常，导致 CDSP 崩溃），以保证正常停机、重启及显式停止服务时不引发 CDSP 复位。当 CDSP 发生意外崩溃重启（或在同一 CDSP 生命周期内重新初始化触发复位）时，内核通过 remoteproc 恢复 CDSP，systemd 等待 udev 初始化 `/dev/fastrpc-cdsp-secure`，再依次拉起 CDSP root listener 与 Face3D。显式停止 Face3D 后，服务保持停止。
 
 ## FC4 推理部署取舍
 
