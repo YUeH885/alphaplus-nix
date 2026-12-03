@@ -1,0 +1,206 @@
+From: yuzu <yuzu23234@gmail.com>
+Subject: [PATCH] apps_mem: support 32-bit legacy CDSP DMA map/unmap RPCs
+
+Implement apps_mem_request_map (method 0) and apps_mem_request_unmap
+(method 1) used by the stock SM8150 CDSP signed shell and Face3D proxy
+to map host-allocated DMA buffers into the DSP User PD.
+
+--- a/hexagonrpcd/apps_mem.c
++++ b/hexagonrpcd/apps_mem.c
+@@ -25,6 +25,8 @@
+ #include <string.h>
+ #include <misc/fastrpc.h>
+ #include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <unistd.h>
+ 
+ #include "aee_error.h"
+ #include "apps_mem.h"
+@@ -36,10 +38,151 @@
+ #define ADSP_MMAP_REMOTE_HEAP_ADDR 8
+ #define ADSP_MMAP_ADD_PAGES   0x1000
+ 
++struct apps_mem_mapping {
++	struct apps_mem_mapping *next;
++	void *host;
++	size_t size;
++	uint32_t dsp_addr;
++	int dma_fd;
++};
++
+ struct apps_mem_ctx {
+ 	int fd;
++	struct apps_mem_mapping *mappings;
+ };
+ 
++static void apps_mem_mapping_free(struct apps_mem_mapping *mapping)
++{
++	munmap(mapping->host, mapping->size);
++	close(mapping->dma_fd);
++	free(mapping);
++}
++
++static uint32_t apps_mem_request_map(void *data,
++				    const struct fastrpc_io_buffer *inbufs,
++				    struct fastrpc_io_buffer *outbufs)
++{
++	struct apps_mem_ctx *ctx = data;
++	const struct {
++		int32_t heap_id;
++		uint32_t lflags;
++		uint32_t rflags;
++		uint32_t vin;
++		int32_t len;
++	} *in = inbufs[0].p;
++	struct {
++		uint32_t vapps;
++		uint32_t vadsp;
++	} *out = outbufs[0].p;
++	struct fastrpc_alloc_dma_buf allocation = { .size = in->len };
++	struct fastrpc_req_mmap request = { .size = in->len };
++	struct apps_mem_mapping *mapping;
++	uint32_t status = AEE_EFAILED;
++	int ret;
++
++	if (in->len <= 0)
++		return AEE_EBADPARM;
++	if (in->rflags)
++		return AEE_EUNSUPPORTED;
++
++	mapping = calloc(1, sizeof(*mapping));
++	if (!mapping)
++		return AEE_ENOMEMORY;
++
++	if (ioctl(ctx->fd, FASTRPC_IOCTL_ALLOC_DMA_BUFF, &allocation)) {
++		perror("FastRPC DMA allocation failed");
++		goto free_mapping;
++	}
++
++	mapping->size = in->len;
++	mapping->dma_fd = allocation.fd;
++	mapping->host = mmap(NULL, mapping->size, PROT_READ | PROT_WRITE,
++			     MAP_SHARED, mapping->dma_fd, 0);
++	if (mapping->host == MAP_FAILED) {
++		perror("FastRPC host mapping failed");
++		goto close_dma;
++	}
++
++	request.fd = mapping->dma_fd;
++	request.vaddrin = (uintptr_t)mapping->host;
++	ret = ioctl(ctx->fd, FASTRPC_IOCTL_MMAP, &request);
++	if (ret) {
++		if (ret < 0)
++			perror("FastRPC DSP mapping failed");
++		else
++			status = ret;
++		goto unmap_host;
++	}
++
++	if (request.vaddrout > UINT32_MAX) {
++		struct fastrpc_req_munmap unmap = {
++			.vaddrout = request.vaddrout,
++			.size = request.size,
++		};
++
++		ioctl(ctx->fd, FASTRPC_IOCTL_MUNMAP, &unmap);
++		goto unmap_host;
++	}
++
++	mapping->dsp_addr = request.vaddrout;
++	mapping->next = ctx->mappings;
++	ctx->mappings = mapping;
++
++	/* The 32-bit callback ABI returns the low bits of the host address. */
++	out->vapps = (uint32_t)(uintptr_t)mapping->host;
++	out->vadsp = mapping->dsp_addr;
++	return 0;
++
++unmap_host:
++	munmap(mapping->host, mapping->size);
++close_dma:
++	close(mapping->dma_fd);
++free_mapping:
++	free(mapping);
++	return status;
++}
++
++static uint32_t apps_mem_request_unmap(void *data,
++				      const struct fastrpc_io_buffer *inbufs,
++				      struct fastrpc_io_buffer *outbufs)
++{
++	struct apps_mem_ctx *ctx = data;
++	const struct {
++		uint32_t vadsp;
++		int32_t len;
++	} *in = inbufs[0].p;
++	struct fastrpc_req_munmap request = {
++		.vaddrout = in->vadsp,
++		.size = in->len,
++	};
++	struct apps_mem_mapping **link, *mapping;
++	int ret;
++
++	if (in->len <= 0)
++		return AEE_EBADPARM;
++
++	for (link = &ctx->mappings; *link; link = &(*link)->next) {
++		if ((*link)->dsp_addr == request.vaddrout &&
++		    (*link)->size == request.size)
++			break;
++	}
++	mapping = *link;
++	if (!mapping)
++		return AEE_EBADPARM;
++
++	ret = ioctl(ctx->fd, FASTRPC_IOCTL_MUNMAP, &request);
++	if (ret < 0) {
++		perror("FastRPC DSP unmapping failed");
++		return AEE_EFAILED;
++	}
++	if (ret)
++		return ret;
++
++	*link = mapping->next;
++	apps_mem_mapping_free(mapping);
++	return 0;
++}
++
+ static uint32_t apps_mem_request_map64(void *data,
+ 				       const struct fastrpc_io_buffer *inbufs,
+ 				       struct fastrpc_io_buffer *outbufs)
+@@ -123,13 +266,21 @@
+ 
+ void fastrpc_apps_mem_deinit(struct fastrpc_interface *iface)
+ {
+-	free(iface->data);
++	struct apps_mem_ctx *ctx = iface->data;
++
++	while (ctx->mappings) {
++		struct apps_mem_mapping *mapping = ctx->mappings;
++
++		ctx->mappings = mapping->next;
++		apps_mem_mapping_free(mapping);
++	}
++	free(ctx);
+ 	free(iface);
+ }
+ 
+ static const struct fastrpc_function_impl apps_mem_procs[] = {
+-	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
++	{ .def = &apps_mem_request_map_def, .impl = apps_mem_request_map, },
++	{ .def = &apps_mem_request_unmap_def, .impl = apps_mem_request_unmap, },
+ 	{ .def = &apps_mem_request_map64_def, .impl = apps_mem_request_map64, },
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+--- a/hexagonrpcd/interfaces/apps_mem.def
++++ b/hexagonrpcd/interfaces/apps_mem.def
+@@ -24,6 +24,8 @@
+ 
+ #include <libhexagonrpc/interface.h>
+ 
++HEXAGONRPC_DEFINE_REMOTE_METHOD(0, apps_mem_request_map, 5, 0, 2, 0)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(1, apps_mem_request_unmap, 2, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(2, apps_mem_request_map64, 8, 0, 4, 0)
+ 
+ #endif /* INTERFACE_APPS_MEM_DEF */

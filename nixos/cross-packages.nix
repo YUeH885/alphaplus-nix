@@ -156,6 +156,7 @@ packages // {
   }).overrideAttrs (_: {
     doCheck = false;
   });
+  inherit (cross) alphaplus-face3d-android qsee-supplicant;
   hexagonrpc = cross.hexagonrpc;
   geoclue2-alphaplus = (native.geoclue2-alphaplus.override {
     inherit (cross) stdenv meson pkg-config;

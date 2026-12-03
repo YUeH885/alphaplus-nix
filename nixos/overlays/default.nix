@@ -88,6 +88,10 @@ EOF
   imsd-alphaplus = final.callPackage ../pkgs/imsd {
     modemmanager = final.modemmanager-alphaplus;
   };
+  alphaplus-face3d-android = final.callPackage ../pkgs/alphaplus-face3d {
+    inherit linux-src;
+  };
+  qsee-supplicant = final.callPackage ../pkgs/qsee-supplicant { };
   hexagonrpc = final.callPackage ../pkgs/hexagonrpc { };
   libssc = final.callPackage ../pkgs/libssc { };
   libcamera-alphaplus = final.callPackage ../pkgs/libcamera {
