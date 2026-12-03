@@ -93,16 +93,22 @@ in
       "local-fs.target"
       "dev-fastrpc\\x2dcdsp\\x2dsecure.device"
     ];
-    bindsTo = [ "dev-fastrpc\\x2dcdsp\\x2dsecure.device" ];
+    # A transport reset makes the listener exit. Keep its restart job pending
+    # until the replacement device is available.
+    requires = [ "dev-fastrpc\\x2dcdsp\\x2dsecure.device" ];
     wantedBy = [ "multi-user.target" ];
     serviceConfig = {
       Type = "notify";
       NotifyAccess = "main";
       User = "fastrpc";
       Group = "fastrpc";
+      # The old device unit can still be active until udev processes removal.
+      ExecStartPre = "${lib.getExe' pkgs.systemd "udevadm"} wait --timeout=10 /dev/fastrpc-cdsp-secure";
       ExecStart = "${pkgs.hexagonrpc}/bin/hexagonrpcd -f /dev/fastrpc-cdsp-secure -d cdsp -R ${dspAssets}/share/qcom/sm8150/LG/alphaplus";
       Restart = "on-failure";
-      RestartSec = "2s";
+      RestartMode = "direct";
+      # Queue the start job immediately so After= orders recovering clients.
+      RestartSec = "0";
     };
   };
 

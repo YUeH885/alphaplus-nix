@@ -8,30 +8,40 @@
 let
   cfg = config.alphaplus.hardware.face3d;
   qsee = pkgs.qsee-supplicant;
-  hal = pkgs.alphaplus-face3d-android;
+  face3d = pkgs.alphaplus-face3d;
+  face3dManifest = builtins.fromJSON (builtins.readFile ../../files/face3d/manifest.json);
+  face3dChecksums = lib.concatStringsSep "\n" (
+    lib.mapAttrsToList (name: hash: "${hash}  ${name}") face3dManifest
+  );
+  assets = pkgs.runCommand "alphaplus-face3d-assets" { } ''
+    cd ${../../files/face3d}
+    sha256sum -c <<'EOF'
+    ${face3dChecksums}
+    EOF
+    install -Dm644 LibFFE.fr3d "$out/LibFFE.fr3d"
+    install -Dm644 -t "$out/dsp/cdsp" libface_proxy_skel.so libdspCV_skel.so libapps_mem_heap.so
+  '';
+  calibration = "/run/alphaplus-face3d/tof/pmd.spc";
+  factoryPartition = "/dev/disk/by-partlabel/drm";
+  factoryDevice = "dev-disk-by\\x2dpartlabel-drm.device";
   cdsp = "alphaplus-cdsp-listener.service";
   qseeListener = "alphaplus-qsee-supplicant.service";
   apps = map (app: "alphaplus-qsee-${app}.service") [
     "seccam64"
     "faceid64"
   ];
-  partDevices = [
-    "dev-disk-by\\x2dpartlabel-vendor_b.device"
-    "dev-disk-by\\x2dpartlabel-system_b.device"
-    "dev-disk-by\\x2dpartlabel-drm.device"
-  ];
-
   client = pkgs.writeShellScript "alphaplus-face3d-client" ''
-    set -eu
-    exec ${pkgs.coreutils}/bin/env -i HEXAGONRPC_FD="$HEXAGONRPC_FD" \
-      LD_LIBRARY_PATH=/shim/lib:/vendor/lib64:/apex/com.android.vndk.v30/lib64:/system/lib64:/apex/com.android.runtime/lib64/bionic \
-      ${pkgs.coreutils}/bin/chroot /run/alphaplus-face3d/root /shim/bin/face3d-hal
+    exec ${face3d}/bin/face3d-client ${assets}/LibFFE.fr3d ${calibration}
   '';
-  runHal = pkgs.writeShellScript "alphaplus-face3d" (
-    builtins.replaceStrings [ "@android@" "@client@" ] [ "${hal}" "${client}" ] (
-      builtins.readFile ../../pkgs/alphaplus-face3d/run.sh
-    )
-  );
+  runClient = pkgs.writeShellScript "alphaplus-face3d" ''
+    set -eu
+    ${lib.getExe' pkgs.util-linux "mount"} -t ext4 -o ro,noload,nosuid,nodev,noexec \
+      ${factoryPartition} /run/alphaplus-face3d
+
+    exec ${pkgs.hexagonrpc}/bin/hexagonrpcd -f /dev/fastrpc-cdsp-secure -d cdsp \
+      -c /usr/share/qcom/sm8150/LG/alphaplus/dsp/cdsp/fastrpc_shell_3 \
+      -R ${assets} -p ${client}
+  '';
   startApp = name: dependencies: {
     description = "LG Face3D secure application ${name}";
     after = [ qseeListener ] ++ dependencies;
@@ -65,11 +75,7 @@ in
     systemd.services = {
       alphaplus-qsee-supplicant = {
         description = "Qualcomm QSEECom userspace listeners";
-        after = [
-          cdsp
-          "dev-teepriv0.device"
-        ];
-        requires = [ cdsp ];
+        after = [ "dev-teepriv0.device" ];
         bindsTo = [ "dev-teepriv0.device" ];
         partOf = [ "alphaplus-face3d.service" ];
         serviceConfig = {
@@ -89,24 +95,18 @@ in
       alphaplus-qsee-faceid64 = startApp "faceid64" [ "alphaplus-qsee-seccam64.service" ];
 
       alphaplus-face3d = {
-        description = "LG stock Face3D HAL";
+        description = "LG Face3D CDSP initialization";
         wantedBy = [ "multi-user.target" ];
-        wants = partDevices;
-        after = [ cdsp ] ++ apps ++ partDevices;
+        wants = [ factoryDevice ];
+        after = [ cdsp factoryDevice ] ++ apps;
         requires = [ cdsp ] ++ apps;
-        path = [
-          pkgs.coreutils
-          pkgs.hexagonrpc
-          pkgs.util-linux
-        ];
 
-        unitConfig.ConditionPathExists = [
-          "/dev/disk/by-partlabel/vendor_b"
-          "/dev/disk/by-partlabel/system_b"
-          "/dev/disk/by-partlabel/drm"
-        ];
+        unitConfig.ConditionPathExists = factoryPartition;
         serviceConfig = {
-          ExecStart = runHal;
+          ExecStart = runClient;
+          KillMode = "mixed";
+          Restart = "on-failure";
+          RestartSec = "2s";
           RuntimeDirectory = "alphaplus-face3d";
           RuntimeDirectoryMode = "0700";
           PrivateMounts = true;
