@@ -7,6 +7,7 @@
 | Adreno 640 | `qcom/a630_sqe.fw`、`qcom/a640_gmu.bin`、`qcom/sm8150/a640_zap.*` | 原厂 vendor |
 | ADSP | `adsp.mdt`、`adsp.bNN`、`adspr.jsn`、`adspua.jsn` | 原厂 modem |
 | CDSP | `cdsp.mdt`、`cdsp.bNN`、`cdspr.jsn` | 原厂 modem；同步打入 initrd `/etc/firmware` 以便 ICC sync 前早期加载 |
+| Face3D QSEE | `seccam64.{mdt,bNN}`、`faceid64.{mdt,bNN}` | 原厂 modem，由 QSEECom 加载的签名应用 |
 | SLPI | `slpi.mdt`、`slpi.bNN`、`slpir.jsn`、`slpius.jsn` | 原厂 modem |
 | Iris VPU | `qcom/sm8150/lmg820n/venus.mdt`、`venus.bNN` | 原厂 modem |
 | MPSS | `modem.mdt`、`modem.bNN`、`modemr.jsn`、`modemuw.jsn`、`modem_pr/` | 原厂 modem |
