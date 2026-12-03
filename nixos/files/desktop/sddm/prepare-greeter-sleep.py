@@ -21,6 +21,7 @@ def blank_display(user, runtime):
         "group": user.pw_gid,
         "extra_groups": [],
         "env": {
+            "HOME": user.pw_dir,
             "LC_ALL": "C.UTF-8",
             "XDG_RUNTIME_DIR": runtime,
             "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus",
