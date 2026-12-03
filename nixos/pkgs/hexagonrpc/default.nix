@@ -27,6 +27,7 @@ stdenv.mkDerivation {
     ./patches/0007-preserve-64-bit-heap-addresses.patch
     ./patches/0008-notify-systemd-when-listener-is-ready.patch
     ./patches/0009-support-legacy-cdsp-dma-mappings.patch
+    ./patches/0010-stop-clients-before-listener.patch
   ];
 
   nativeBuildInputs = [
@@ -36,6 +37,12 @@ stdenv.mkDerivation {
   ];
 
   doCheck = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+
+  postPatch = ''
+    cat >> meson.build <<'EOF'
+    install_subdir('include/libhexagonrpc', install_dir : get_option('includedir'))
+    EOF
+  '';
 
   meta = with lib; {
     description = "FastRPC userspace daemon and client libraries for Qualcomm Hexagon DSP";

@@ -1,0 +1,122 @@
+From: yuzu <yuzu23234@gmail.com>
+Subject: [PATCH] rpcd: stop clients before the FastRPC listener on shutdown
+
+A client may need the same FastRPC session and its reverse listener
+during shutdown, for example to close a loaded DSP handle cleanly. Let
+the session parent supervise that shutdown before closing the session
+and reflect a failed client exit in the daemon's status.
+
+--- a/hexagonrpcd/rpcd.c
++++ b/hexagonrpcd/rpcd.c
+@@ -256,6 +256,7 @@
+ 	const int timeout_ms = 2000;
+ 	const int step_ms = 10;
+ 	size_t active = 0;
++	int result = 0;
+ 	bool *reaped;
+ 
+ 	if (!n_pids)
+@@ -278,7 +279,12 @@
+ 		for (size_t i = 0; i < n_pids; i++) {
+ 			if (pids[i] <= 0 || (reaped && reaped[i]))
+ 				continue;
+-			pid_t w = waitpid(pids[i], NULL, WNOHANG);
++			int status;
++			pid_t w = waitpid(pids[i], &status, WNOHANG);
++			if (w == pids[i] &&
++			    ((WIFEXITED(status) && WEXITSTATUS(status)) ||
++			     (WIFSIGNALED(status) && WTERMSIG(status) != SIGTERM)))
++				result = 1;
+ 			if (w == pids[i] || (w == -1 && errno == ECHILD)) {
+ 				if (reaped)
+ 					reaped[i] = true;
+@@ -292,16 +298,18 @@
+ 	for (size_t i = 0; i < n_pids; i++) {
+ 		if (pids[i] <= 0 || (reaped && reaped[i]))
+ 			continue;
+-		kill(pids[i], SIGKILL);
++		if (kill(pids[i], SIGKILL) == 0)
++			result = 1;
+ 		while (waitpid(pids[i], NULL, 0) == -1 && errno == EINTR)
+ 			;
+ 	}
+ 
+ 	free(reaped);
+-	return 0;
++	return result;
+ }
+ 
+-static int start_clients(size_t n_progs, const char **progs, pid_t *pids)
++static int start_clients(size_t n_progs, const char **progs, pid_t *pids,
++			 const sigset_t *child_mask)
+ {
+ 	size_t i;
+ 	pid_t parent = getpid();
+@@ -315,7 +323,8 @@
+ 		}
+ 
+ 		if (pids[i] == 0) {
+-			if (watch_session_parent(parent))
++			if (watch_session_parent(parent) ||
++			    sigprocmask(SIG_SETMASK, child_mask, NULL))
+ 				_exit(EXIT_FAILURE);
+ 			execl("/usr/bin/env", "/usr/bin/env", progs[i], (const char *) NULL);
+ 			exit(1);
+@@ -430,6 +439,7 @@
+ {
+ 	size_t remaining = n_progs;
+ 	int result = 0, status;
++	sigset_t signals, previous_mask;
+ 	int ready_pipe[2];
+ 	char ready;
+ 	ssize_t received;
+@@ -465,14 +475,37 @@
+ 		result = 1;
+ 		goto stop_listener;
+ 	}
++	/* Keep the reverse listener alive while clients handle shutdown signals. */
++	sigemptyset(&signals);
++	sigaddset(&signals, SIGCHLD);
++	sigaddset(&signals, SIGINT);
++	sigaddset(&signals, SIGTERM);
++	if (sigprocmask(SIG_BLOCK, &signals, &previous_mask)) {
++		perror("Could not block session signals");
++		result = 1;
++		goto stop_listener;
++	}
++
+ 	notify_systemd_ready();
+-	if (start_clients(n_progs, progs, pids)) {
++	if (start_clients(n_progs, progs, pids, &previous_mask)) {
+ 		result = 1;
+ 		goto stop_listener;
+ 	}
+ 
+ 	while (remaining) {
+-		pid = waitpid(-1, &status, 0);
++		pid = waitpid(-1, &status, WNOHANG);
++		if (!pid) {
++			int signal = sigwaitinfo(&signals, NULL);
++
++			if (signal == SIGTERM || signal == SIGINT)
++				break;
++			if (signal < 0 && errno != EINTR) {
++				perror("Could not wait for session signals");
++				result = 1;
++				break;
++			}
++			continue;
++		}
+ 		if (pid == -1) {
+ 			if (errno == EINTR)
+ 				continue;
+@@ -497,7 +530,8 @@
+ 		}
+ 	}
+ 
+-	terminate_clients(n_progs, pids);
++	if (terminate_clients(n_progs, pids))
++		result = 1;
+ stop_listener:
+ 	if (listener > 0)
+ 		terminate_clients(1, &listener);
