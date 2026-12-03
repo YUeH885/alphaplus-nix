@@ -1,0 +1,32 @@
+Subject: [PATCH] launch: accept aliases of the same service file
+
+NixOS lists both package store paths and the aggregated system profile
+as D-Bus service directories, so the same service file can be scanned
+through multiple paths. Skip duplicate-name errors when both paths
+resolve to the same inode while still rejecting genuine conflicts.
+
+--- a/src/launch/launcher.c
++++ b/src/launch/launcher.c
+@@ -9,6 +9,7 @@
+ #include <pwd.h>
+ #include <stdlib.h>
+ #include <sys/prctl.h>
++#include <sys/stat.h>
+ #include <sys/un.h>
+ #include <sys/wait.h>
+ #include <systemd/sd-bus.h>
+@@ -737,6 +738,14 @@
+                         if (r)
+                                 return error_trace(r);
+                 } else {
++                        struct stat current, previous;
++
++                        /* Store profiles and package paths can refer to the same service file. */
++                        if (stat(path, &current) == 0 &&
++                            stat(old_service->data->path, &previous) == 0 &&
++                            current.st_dev == previous.st_dev && current.st_ino == previous.st_ino)
++                                return 0;
++
+                         log_append_here(&launcher->log, LOG_ERR, 0, DBUS_BROKER_CATALOG_SERVICE_INVALID);
+                         log_append_service_path(&launcher->log, path);
+                         log_append_service_name(&launcher->log, name);

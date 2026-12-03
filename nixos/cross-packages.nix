@@ -107,6 +107,10 @@ in
 # and the board's source builds on the build platform.
 packages // {
   callPackage = native.lib.callPackageWith packages;
+  dbus-broker = native.dbus-broker.override {
+    inherit (cross) stdenv meson pkg-config;
+    inherit (build) docutils ninja;
+  };
   makeDBusConf = cross.makeDBusConf.override { dbus = native.dbus; };
   # Both configurations use fontconfig's little-endian 64-bit cache format.
   makeFontsCache = { fontDirectories, ... }: build.makeFontsCache { inherit fontDirectories; };

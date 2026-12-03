@@ -11,6 +11,11 @@ final: prev: {
   speechd = prev.speechd.override {
     espeak = final.espeak-ng.override { mbrolaSupport = false; };
   };
+  dbus-broker = prev.dbus-broker.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [
+      ./patches/dbus-broker/accept-service-file-aliases.patch
+    ];
+  });
   iio-sensor-proxy = prev.iio-sensor-proxy.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
       ./patches/iio-sensor-proxy/0001-start-sensors-claimed-during-discovery.patch
