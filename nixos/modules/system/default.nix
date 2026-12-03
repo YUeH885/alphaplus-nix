@@ -3,8 +3,15 @@
 let
   # The GICv3 driver picks one online CPU from each mask. Package-wide
   # affinity therefore sends these IRQs to CPU0 on AlphaPlus.
+  # Ban IRQs whose kernel smp_affinity is read-only (0444); check mode rather
+  # than `[ -w ]` because irqbalance runs as root.
   irqbalancePolicy = pkgs.writeShellScript "alphaplus-irqbalance-policy" ''
-    printf '%s\n' 'balance_level=core'
+    affinity="/proc/irq/$2/smp_affinity"
+    if [ -f "$affinity" ] && [ "$(${pkgs.coreutils}/bin/stat -c %a "$affinity")" = 644 ]; then
+      printf '%s\n' 'balance_level=core'
+    else
+      printf '%s\n' 'ban=true'
+    fi
   '';
 in
 {

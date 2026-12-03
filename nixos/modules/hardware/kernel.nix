@@ -11,6 +11,13 @@
     "console=tty0"
   ];
 
+  # CONFIG_MAGIC_SYSRQ and CONFIG_COMPAT are disabled in alphaplus-kernel.config;
+  # prefixing with "-" overrides systemd/NixOS defaults to ignore ENOENT.
+  boot.kernel.sysctl = {
+    "-kernel.sysrq" = 16;
+    "-vm.mmap_rnd_compat_bits" = 16;
+  };
+
   boot.extraModprobeConfig = builtins.readFile ../../files/modprobe/alphaplus-pstore.conf;
   boot.blacklistedKernelModules = [ "msm" ];
 

@@ -45,7 +45,6 @@ in
   };
   services.resolved.enable = true;
   systemd.services.NetworkManager.preStart = ''
-    ${pkgs.iw}/bin/iw reg reload
     ${pkgs.iw}/bin/iw reg set CN
   '';
 

@@ -2,10 +2,17 @@
 
 let
   firmwareDir = ../../files/firmware;
-  cdspFirmware = lib.fileset.toSource {
+  dspFirmware = lib.fileset.toSource {
     root = firmwareDir;
-    fileset = lib.fileset.fileFilter (file: lib.hasPrefix "cdsp." file.name) firmwareDir;
+    fileset = lib.fileset.fileFilter (
+      file: lib.any (prefix: lib.hasPrefix prefix file.name) [ "adsp." "cdsp." "slpi." ]
+    ) firmwareDir;
   };
+  earlyFirmware = pkgs.runCommand "alphaplus-early-firmware" { } ''
+    mkdir -p "$out"
+    cp ${dspFirmware}/* "$out/"
+    cp ${pkgs.wireless-regdb}/lib/firmware/regulatory.db{,.p7s} "$out/"
+  '';
   firmwarePkg = pkgs.runCommand "alphaplus-firmware" { } ''
     mkdir -p $out/lib/firmware
     cp -r --no-preserve=mode ${firmwareDir}/* $out/lib/firmware/
@@ -24,8 +31,8 @@ in
   # Userspace daemons and kernel loader require uncompressed raw firmware files
   hardware.firmwareCompression = "none";
 
-  # CDSP must boot before ICC sync can safely drop the bootloader's compute NoC votes.
-  boot.initrd.systemd.contents."/etc/firmware".source = "${cdspFirmware}";
+  # Built-in firmware consumers probe before the root filesystem is mounted.
+  boot.initrd.systemd.contents."/etc/firmware".source = "${earlyFirmware}";
   boot.kernelParams = [ "firmware_class.path=/etc/firmware" ];
 
   # Compatibility link for services expecting traditional firmware location

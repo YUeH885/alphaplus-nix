@@ -32,6 +32,8 @@
   systemd.tmpfiles.rules = [
     "w /sys/fs/f2fs/*/cp_interval - - - - 20"
   ];
+  # F2FS does not support Btrfs NOCOW (+C), which triggers tmpfiles errors on /var/log/journal.
+  environment.etc."tmpfiles.d/journal-nocow.conf".source = "/dev/null";
 
   fileSystems."/boot" = {
     device = "/dev/disk/by-partlabel/product_a";
