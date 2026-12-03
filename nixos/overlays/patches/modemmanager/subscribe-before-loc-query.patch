@@ -1,0 +1,237 @@
+Subject: [PATCH] shared-qmi: subscribe before sending LOC queries
+
+The LOC indication can be dispatched before the asynchronous
+response callback. Keep the response and indication references
+separate so either can complete first.
+
+--- a/src/mm-shared-qmi.c
++++ b/src/mm-shared-qmi.c
+@@ -4718,5 +4718,5 @@
+ typedef struct {
+     QmiClient *client;
+-    glong      indication_id;
++    gulong     indication_id;
+     guint      timeout_id;
+ } LoadSuplServerContext;
+@@ -4848,4 +4848,5 @@
+     ctx = g_task_get_task_data (task);
+     ctx->timeout_id = 0;
++    g_clear_signal_handler (&ctx->indication_id, ctx->client);
+ 
+     g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_ABORTED,
+@@ -4860,4 +4861,5 @@
+                                        GTask                           *task)
+ {
++    LoadSuplServerContext  *ctx;
+     QmiLocIndicationStatus  status;
+     const gchar            *url          = NULL;
+@@ -4911,4 +4913,7 @@
+ 
+ out:
++    ctx = g_task_get_task_data (task);
++    g_clear_signal_handler (&ctx->indication_id, client);
++    g_clear_handle_id (&ctx->timeout_id, g_source_remove);
+     if (error) {
+         g_free (str);
+@@ -4925,6 +4930,7 @@
+ loc_get_server_ready (QmiClientLoc *client,
+                       GAsyncResult *res,
+-                      GTask        *task)
+-{
++                      GTask        *response_task)
++{
++    g_autoptr(GTask) task = response_task;
+     LoadSuplServerContext        *ctx;
+     QmiMessageLocGetServerOutput *output;
+@@ -4932,8 +4938,11 @@
+ 
+     ctx = g_task_get_task_data (task);
++    if (!ctx->indication_id)
++        return;
+ 
+     output = qmi_client_loc_get_server_finish (client, res, &error);
+     if (!output) {
+         g_prefix_error (&error, "QMI operation failed: ");
++        g_clear_signal_handler (&ctx->indication_id, client);
+         g_task_return_error (task, error);
+         g_object_unref (task);
+@@ -4942,4 +4951,5 @@
+ 
+     if (!qmi_message_loc_get_server_output_get_result (output, &error)) {
++        g_clear_signal_handler (&ctx->indication_id, client);
+         g_task_return_error (task, error);
+         g_object_unref (task);
+@@ -4948,10 +4958,4 @@
+     }
+ 
+-    /* The task ownership is shared between signal and timeout; the one which is
+-     * scheduled first will cancel the other. */
+-    ctx->indication_id = g_signal_connect (ctx->client,
+-                                           "get-server",
+-                                           G_CALLBACK (loc_location_get_server_indication_cb),
+-                                           task);
+     ctx->timeout_id = g_timeout_add_seconds (10,
+                                              (GSourceFunc)loc_location_get_server_indication_timed_out,
+@@ -4984,4 +4988,9 @@
+         NULL);
+ 
++    /* The indication may be dispatched before the response callback. */
++    ctx->indication_id = g_signal_connect (ctx->client,
++                                           "get-server",
++                                           G_CALLBACK (loc_location_get_server_indication_cb),
++                                           task);
+     qmi_client_loc_get_server (
+         QMI_CLIENT_LOC (ctx->client),
+@@ -4990,5 +4999,5 @@
+         NULL, /* cancellable */
+         (GAsyncReadyCallback)loc_get_server_ready,
+-        task);
++        g_object_ref (task));
+     qmi_message_loc_get_server_input_unref (input);
+ }
+@@ -6566,5 +6575,5 @@
+ typedef struct {
+     QmiClientLoc *client;
+-    glong         indication_id;
++    gulong        indication_id;
+     guint         timeout_id;
+ } LoadSupportedAssistanceDataContext;
+@@ -6606,4 +6615,5 @@
+     ctx = g_task_get_task_data (task);
+     ctx->timeout_id = 0;
++    g_clear_signal_handler (&ctx->indication_id, ctx->client);
+ 
+     g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_ABORTED,
+@@ -6618,10 +6628,11 @@
+                                                              GTask                                              *task)
+ {
+-    MMSharedQmi            *self;
+-    Private                *priv;
+-    QmiLocIndicationStatus  status;
+-    GError                 *error = NULL;
+-    GArray                 *server_list = NULL;
+-    gboolean                supported = FALSE;
++    LoadSupportedAssistanceDataContext *ctx;
++    MMSharedQmi                        *self;
++    Private                            *priv;
++    QmiLocIndicationStatus              status;
++    GError                             *error = NULL;
++    GArray                             *server_list = NULL;
++    gboolean                            supported = FALSE;
+ 
+     if (!qmi_indication_loc_get_predicted_orbits_data_source_output_get_indication_status (output, &status, &error)) {
+@@ -6671,4 +6682,7 @@
+ 
+ out:
++    ctx = g_task_get_task_data (task);
++    g_clear_signal_handler (&ctx->indication_id, client);
++    g_clear_handle_id (&ctx->timeout_id, g_source_remove);
+     if (error)
+         g_task_return_error (task, error);
+@@ -6683,6 +6697,7 @@
+ loc_location_get_predicted_orbits_data_source_ready (QmiClientLoc *client,
+                                                      GAsyncResult *res,
+-                                                     GTask        *task)
+-{
++                                                     GTask        *response_task)
++{
++    g_autoptr(GTask) task = response_task;
+     LoadSupportedAssistanceDataContext              *ctx;
+     QmiMessageLocGetPredictedOrbitsDataSourceOutput *output;
+@@ -6690,8 +6705,11 @@
+ 
+     ctx = g_task_get_task_data (task);
++    if (!ctx->indication_id)
++        return;
+ 
+     output = qmi_client_loc_get_predicted_orbits_data_source_finish (client, res, &error);
+     if (!output) {
+         g_prefix_error (&error, "QMI operation failed: ");
++        g_clear_signal_handler (&ctx->indication_id, client);
+         g_task_return_error (task, error);
+         g_object_unref (task);
+@@ -6700,4 +6718,5 @@
+ 
+     if (!qmi_message_loc_get_predicted_orbits_data_source_output_get_result (output, &error)) {
++        g_clear_signal_handler (&ctx->indication_id, client);
+         g_task_return_error (task, error);
+         g_object_unref (task);
+@@ -6706,40 +6725,39 @@
+     }
+ 
+-    /* The task ownership is shared between signal and timeout; the one which is
+-     * scheduled first will cancel the other. */
++    ctx->timeout_id = g_timeout_add_seconds (10,
++                                             (GSourceFunc)loc_location_get_predicted_orbits_data_source_indication_timed_out,
++                                             task);
++
++    qmi_message_loc_get_predicted_orbits_data_source_output_unref (output);
++}
++
++void
++mm_shared_qmi_location_load_supported_assistance_data (MMIfaceModemLocation  *self,
++                                                       GAsyncReadyCallback    callback,
++                                                       gpointer               user_data)
++{
++    LoadSupportedAssistanceDataContext *ctx;
++    GTask                              *task;
++    QmiClient                          *client;
++
++    task = g_task_new (self, NULL, callback, user_data);
++
++    /* If no LOC client, no assistance data right away */
++    client = mm_shared_qmi_peek_client (MM_SHARED_QMI (self), QMI_SERVICE_LOC, MM_PORT_QMI_FLAG_DEFAULT, NULL);
++    if (!client) {
++        g_task_return_int (task, MM_MODEM_LOCATION_ASSISTANCE_DATA_TYPE_NONE);
++        g_object_unref (task);
++        return;
++    }
++
++    ctx = g_slice_new0 (LoadSupportedAssistanceDataContext);
++    ctx->client = QMI_CLIENT_LOC (g_object_ref (client));
++    g_task_set_task_data (task, ctx, (GDestroyNotify)load_supported_assistance_data_context_free);
++
++    /* The indication may be dispatched before the response callback. */
+     ctx->indication_id = g_signal_connect (ctx->client,
+                                            "get-predicted-orbits-data-source",
+                                            G_CALLBACK (loc_location_get_predicted_orbits_data_source_indication_cb),
+                                            task);
+-    ctx->timeout_id = g_timeout_add_seconds (10,
+-                                             (GSourceFunc)loc_location_get_predicted_orbits_data_source_indication_timed_out,
+-                                             task);
+-
+-    qmi_message_loc_get_predicted_orbits_data_source_output_unref (output);
+-}
+-
+-void
+-mm_shared_qmi_location_load_supported_assistance_data (MMIfaceModemLocation  *self,
+-                                                       GAsyncReadyCallback    callback,
+-                                                       gpointer               user_data)
+-{
+-    LoadSupportedAssistanceDataContext *ctx;
+-    GTask                              *task;
+-    QmiClient                          *client;
+-
+-    task = g_task_new (self, NULL, callback, user_data);
+-
+-    /* If no LOC client, no assistance data right away */
+-    client = mm_shared_qmi_peek_client (MM_SHARED_QMI (self), QMI_SERVICE_LOC, MM_PORT_QMI_FLAG_DEFAULT, NULL);
+-    if (!client) {
+-        g_task_return_int (task, MM_MODEM_LOCATION_ASSISTANCE_DATA_TYPE_NONE);
+-        g_object_unref (task);
+-        return;
+-    }
+-
+-    ctx = g_slice_new0 (LoadSupportedAssistanceDataContext);
+-    ctx->client = QMI_CLIENT_LOC (g_object_ref (client));
+-    g_task_set_task_data (task, ctx, (GDestroyNotify)load_supported_assistance_data_context_free);
+-
+     qmi_client_loc_get_predicted_orbits_data_source (ctx->client,
+                                                      NULL,
+@@ -6747,5 +6765,5 @@
+                                                      NULL,
+                                                      (GAsyncReadyCallback)loc_location_get_predicted_orbits_data_source_ready,
+-                                                     task);
++                                                     g_object_ref (task));
+ }
+ 

@@ -34,6 +34,7 @@ final: prev: {
       ./patches/modemmanager/distinguish-sim-failure-from-absence.patch
       ./patches/modemmanager/fix-netlink-transaction-uaf.patch
       ./patches/modemmanager/preserve-ipa-mtu.patch
+      ./patches/modemmanager/subscribe-before-loc-query.patch
     ];
     mesonFlags = map (flag: if flag == "-Dqrtr=false" then "-Dqrtr=true" else flag)
       old.mesonFlags;
