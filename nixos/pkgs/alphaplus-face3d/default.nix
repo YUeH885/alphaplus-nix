@@ -1,76 +1,51 @@
 {
-  fetchurl,
+  hexagonrpc,
   lib,
-  llvmPackages,
   linux-src,
-  stdenvNoCC,
-  unzip,
+  stdenv,
 }:
 
-let
-  ndk = fetchurl {
-    url = "https://dl.google.com/android/repository/android-ndk-r27-linux.zip";
-    hash = "sha256-Lxfri8v9xAIBwLNumnCCb80lJKt6KiNeLHEYbDAtodw=";
-  };
-  ndkRoot = "android-ndk-r27/toolchains/llvm/prebuilt/linux-x86_64";
-  resourceDir = "${ndkRoot}/lib/clang/18";
-in
-stdenvNoCC.mkDerivation {
-  pname = "alphaplus-face3d-android";
+stdenv.mkDerivation {
+  pname = "alphaplus-face3d";
   version = "1.0.0";
 
   src = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [ ./hal.c ./ion.c ./qsee.c ./rpc.c ];
+    fileset = lib.fileset.unions [
+      ./client.c
+      ./proxy.h
+      ./qsee.c
+      ./qsee.h
+      ./rpc.c
+    ];
   };
 
   strictDeps = true;
-  dontPatchELF = true;
-  nativeBuildInputs = [
-    llvmPackages.clang-unwrapped
-    llvmPackages.lld
-    unzip
-  ];
+  buildInputs = [ hexagonrpc ];
 
   buildPhase = ''
     runHook preBuild
 
-    # The Android target headers and libraries are independent of the NDK host tools.
-    unzip -q ${ndk} '${ndkRoot}/sysroot/usr/include/*' \
-      '${ndkRoot}/sysroot/usr/lib/aarch64-linux-android/30/*' \
-      '${resourceDir}/include/*' '${resourceDir}/lib/linux/libclang_rt.builtins-aarch64-android.a'
-    android_cc() {
-      clang --target=aarch64-linux-android30 --sysroot="$PWD/${ndkRoot}/sysroot" \
-        -resource-dir "$PWD/${resourceDir}" --rtlib=compiler-rt --unwindlib=none \
-        -fuse-ld=lld "$@"
-    }
-
-    for header in linux/dma-buf.h linux/dma-heap.h linux/tee.h misc/fastrpc.h; do
+    for header in linux/dma-heap.h linux/tee.h misc/fastrpc.h; do
       install -D "${linux-src}/include/uapi/$header" "include/$header"
     done
 
-    android_cc -std=gnu11 -Iinclude -O2 -Wall -Wextra -Werror \
-      -fPIC -shared -Wl,-soname,libQSEEComAPI.so -o libQSEEComAPI.so qsee.c
-    android_cc -std=gnu11 -Iinclude -O2 -Wall -Wextra -Werror \
-      -fPIC -shared -Wl,-soname,libion.so -o libion.so ion.c
-    android_cc -std=gnu11 -Iinclude -O2 -Wall -Wextra -Werror \
-      -fPIC -shared -Wl,-soname,libcdsprpc.so -o libcdsprpc.so rpc.c
-    android_cc -std=gnu11 -O2 -Wall -Wextra -Werror -fPIE -pie \
-      -Wl,--dynamic-linker=/apex/com.android.runtime/bin/linker64 \
-      -o face3d-hal hal.c -ldl
+    $CC -std=gnu11 -O2 -Wall -Wextra -Werror -Iinclude \
+      -o face3d-client client.c qsee.c rpc.c -lhexagonrpc
 
     runHook postBuild
   '';
 
   installPhase = ''
     runHook preInstall
-    install -Dm755 face3d-hal "$out/bin/face3d-hal"
-    install -Dt "$out/lib" libQSEEComAPI.so libion.so libcdsprpc.so
+
+    install -Dm755 face3d-client "$out/bin/face3d-client"
+
     runHook postInstall
   '';
 
   meta = {
-    description = "Android ABI adapters for the LG stock Face3D HAL";
+    description = "Native Linux client for LG SM8150 Face3D initialization";
     license = lib.licenses.gpl2Plus;
     platforms = [ "aarch64-linux" ];
   };
