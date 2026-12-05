@@ -33,15 +33,20 @@
     };
   };
 
+  # The backend exposes previous-boot records after the usual sysinit archive step.
+  systemd.services.systemd-pstore.enable = false;
   systemd.services.alphaplus-pstore-blk = {
-    description = "Load the persistent block log backend";
+    description = "Load and archive persistent kernel logs";
     wantedBy = [ "multi-user.target" ];
     requires = [ "dev-disk-by\\x2dpartlabel-pstore.device" ];
     after = [ "dev-disk-by\\x2dpartlabel-pstore.device" ];
+    unitConfig.RequiresMountsFor = [ "/sys/fs/pstore" "/var/lib/systemd/pstore" ];
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${pkgs.kmod}/bin/modprobe pstore_blk";
+      ExecStartPost = "${config.systemd.package}/lib/systemd/systemd-pstore";
       RemainAfterExit = true;
+      StateDirectory = "systemd/pstore";
     };
   };
 

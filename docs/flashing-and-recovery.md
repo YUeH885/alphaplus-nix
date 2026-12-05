@@ -112,11 +112,13 @@ fastboot reboot
 
 ## 排障与回滚
 
-镜像使用 `console=tty0`（崩溃时由 `pstore_blk` 将日志写入 `pstore` 分区）：
+内核控制台和 Oops 记录由 `pstore_blk` 写入 UFS 的 `pstore` 分区。启动时，`alphaplus-pstore-blk.service` 加载后端，再归档上一轮已写入的记录。
+
+启用 `CONFIG_PSTORE_BLK_START_KB` 的内核从 `0x101000` 开始写入 Linux 日志，避开 ABL 使用的前 1 MiB 及紧随其后的元数据。控制台占用 128 KiB，之后是从 `0x121000` 开始的三块 256 KiB 转储区。UFS 控制器仍可访问时，`panic_write` 通过轮询写入 panic 转储。
 
 ```bash
 ssh root@alphaplus 'journalctl -b -1 -k --no-pager'
-ssh root@alphaplus 'ls -l /sys/fs/pstore'
+ssh root@alphaplus 'ls -l /var/lib/systemd/pstore/ /sys/fs/pstore/'
 ```
 
 - **回滚系统/内核**：重启时在 U-Boot 菜单进入 `Boot Linux from UFS (NixOS)`（`sysboot -p`）选择上一条 generation，或在系统内运行 `nixos-rebuild switch --rollback`。
