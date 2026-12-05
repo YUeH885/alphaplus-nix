@@ -16,6 +16,8 @@ in
     HandlePowerKeyLongPress = "ignore";
   };
 
+  systemd.sleep.settings.Sleep.SuspendState = "mem";
+
   systemd.services.systemd-suspend.serviceConfig = {
     ExecStart = [ "" "${suspend}" ];
     TimeoutStartSec = "infinity";

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Continue a systemd suspend request after charger maintenance wakeups."""
+"""Continue a systemd suspend request after battery or charger maintenance wakeups."""
 
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -14,8 +14,8 @@ import time
 
 
 MAINTENANCE_ACTIONS = frozenset({
-    "wdog-bark", "bat-temp", "batt-temp-delta", "temp-change",
-    "usbin-icl-change", "chg-state-change", "temperature-change",
+    "wdog-bark", "wdog-snarl", "bat-temp", "batt-temp-delta", "temp-change",
+    "usbin-icl-change", "chg-state-change", "temperature-change", "msoc-delta",
 })
 EXTERNAL_ACTIONS = frozenset({
     "pm8xxx_rtc_alarm", "dwc3", "dp_hs_phy_irq", "dm_hs_phy_irq", "ss_phy_irq",
@@ -27,7 +27,6 @@ USB_SLEEP_POLICY = "@usb_sleep_policy@"
 BUSCTL = "@busctl@"
 NEARD_SERVICE = "org.neard"
 NEARD_ADAPTER_IFACE = "org.neard.Adapter"
-MAX_MAINTENANCE_CYCLES = 10
 MIN_MAINTENANCE_INTERVAL_S = 10.0
 MAX_RAPID_MAINTENANCE = 3
 
@@ -70,7 +69,7 @@ def read_wakeup_irq():
         raise
 
 
-def maintenance_wakeup(before, after, wakeup_irq, summary_action):
+def maintenance_wakeup(before, after, wakeup_irq, summary_action, *, aborted=False):
     changed = {
         number: irq for number, irq in after.items()
         if number not in before or irq.count != before[number].count
@@ -88,8 +87,11 @@ def maintenance_wakeup(before, after, wakeup_irq, summary_action):
                 and all(child.actions and child.actions <= MAINTENANCE_ACTIONS
                         for child in children))
 
-    source = changed.get(wakeup_irq)
-    if source is None or not maintenance(source):
+    if wakeup_irq is not None:
+        source = changed.get(wakeup_irq)
+        if source is None or not maintenance(source):
+            return False
+    elif not aborted or not any(maintenance(irq) for irq in changed.values()):
         return False
 
     # pm_wakeup_irq records only the first IRQ; preserve concurrent RTC/USB wakes.
@@ -100,6 +102,31 @@ def maintenance_wakeup(before, after, wakeup_irq, summary_action):
         if (irq.wakeup or was_wakeup) and not maintenance(irq):
             return False
     return True
+
+
+def wakeup_aborted_suspend(before, after, wakeup_irq, count_changed, inputs_active):
+    if inputs_active or count_changed or wakeup_irq is not None:
+        return True
+    for number, irq in after.items():
+        if number not in before or irq.count != before[number].count:
+            was_wakeup = number in before and before[number].wakeup
+            if irq.wakeup or was_wakeup or (irq.actions & EXTERNAL_ACTIONS):
+                return True
+    return False
+
+
+def maintenance_label(before, after, wakeup_irq):
+    if wakeup_irq is not None and wakeup_irq in after:
+        actions = ",".join(sorted(after[wakeup_irq].actions))
+        return f"IRQ {wakeup_irq} ({actions})"
+    actions = sorted({
+        action
+        for number, irq in after.items()
+        if number not in before or irq.count != before[number].count
+        for action in irq.actions
+        if action in MAINTENANCE_ACTIONS
+    })
+    return f"aborted suspend ({','.join(actions)})"
 
 
 def interactive_event(event_type, code, value):
@@ -247,25 +274,48 @@ def main():
     apply_usb_sleep_policy("prepare")
     try:
         with InputMonitor() as inputs:
+            wakeup_count = Path("/sys/power/wakeup_count")
+            count = wakeup_count.read_text()
             before = read_irqs()
-            cycles = 0
             rapid_cycles = 0
             while True:
-                started = time.monotonic()
-                subprocess.run(["/usr/lib/systemd/systemd-sleep", "suspend"], check=True)
-                elapsed = time.monotonic() - started
-                wakeup_irq = read_wakeup_irq()
-                after = read_irqs()
-                if inputs.active() or not maintenance_wakeup(before, after, wakeup_irq, summary_action):
-                    print(f"Suspend completed on wakeup IRQ {wakeup_irq}", flush=True)
+                try:
+                    wakeup_count.write_text(count)
+                except OSError as error:
+                    if error.errno != errno.EINVAL:
+                        raise
+                    print("A new wakeup event arrived before suspend", flush=True)
                     return 0
 
-                cycles += 1
+                started = time.clock_gettime(time.CLOCK_BOOTTIME)
+                result = subprocess.run(["/usr/lib/systemd/systemd-sleep", "suspend"], check=False)
+                elapsed = time.clock_gettime(time.CLOCK_BOOTTIME) - started
+                wakeup_irq = read_wakeup_irq()
+                after = read_irqs()
+                active = inputs.active()
+                aborted = result.returncode != 0
+                if aborted:
+                    # With SuspendState=mem, -EBUSY from wakeup_count or a driver abort
+                    # causes systemd-sleep to exit non-zero rather than falling back.
+                    count_changed = wakeup_count.read_text() != count
+                    if not wakeup_aborted_suspend(before, after, wakeup_irq, count_changed, active):
+                        raise subprocess.CalledProcessError(result.returncode, result.args)
+
+                if active or not maintenance_wakeup(
+                    before, after, wakeup_irq, summary_action, aborted=aborted
+                ):
+                    if aborted:
+                        print(f"Suspend aborted by wakeup event (IRQ {wakeup_irq})", flush=True)
+                    else:
+                        print(f"Suspend completed on wakeup IRQ {wakeup_irq}", flush=True)
+                    return 0
+
+                label = maintenance_label(before, after, wakeup_irq)
                 rapid_cycles = rapid_cycles + 1 if elapsed < MIN_MAINTENANCE_INTERVAL_S else 0
-                if cycles >= MAX_MAINTENANCE_CYCLES or rapid_cycles >= MAX_RAPID_MAINTENANCE:
+                if rapid_cycles >= MAX_RAPID_MAINTENANCE:
                     print(
-                        f"Stopping charger maintenance loop after {cycles} cycles "
-                        f"({rapid_cycles} rapid, last elapsed {elapsed:.1f}s) on IRQ {wakeup_irq}",
+                        f"Stopping PMIC maintenance loop after {rapid_cycles} rapid wakeups "
+                        f"(last elapsed {elapsed:.1f}s) on {label}",
                         file=sys.stderr,
                         flush=True,
                     )
@@ -273,20 +323,14 @@ def main():
 
                 apply_usb_sleep_policy("prepare")
                 # Wait for resumed drivers' wakeup sources before arming the next sleep.
-                count = Path("/sys/power/wakeup_count").read_text()
+                count = wakeup_count.read_text()
                 current = read_irqs()
-                if inputs.active() or not maintenance_wakeup(before, current, wakeup_irq, summary_action):
-                    return 0
-                try:
-                    Path("/sys/power/wakeup_count").write_text(count)
-                except OSError as error:
-                    if error.errno != errno.EINVAL:
-                        raise
-                    print("A new wakeup event arrived before suspend", flush=True)
+                if inputs.active() or not maintenance_wakeup(
+                    before, current, wakeup_irq, summary_action, aborted=aborted
+                ):
                     return 0
 
-                actions = ",".join(sorted(after[wakeup_irq].actions))
-                print(f"Charger maintenance on IRQ {wakeup_irq} ({actions}); suspending again", flush=True)
+                print(f"PMIC maintenance on {label}; suspending again", flush=True)
                 before = current
     finally:
         apply_usb_sleep_policy("restore")
