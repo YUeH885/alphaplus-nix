@@ -27,7 +27,9 @@ USB_SLEEP_POLICY = "@usb_sleep_policy@"
 BUSCTL = "@busctl@"
 NEARD_SERVICE = "org.neard"
 NEARD_ADAPTER_IFACE = "org.neard.Adapter"
-MIN_MAINTENANCE_INTERVAL_S = 10.0
+# PM8150B wdog-snarl fires every 8s while plugged in; keep threshold below 8s
+# while still aborting genuine rapid wakeup storms.
+MIN_MAINTENANCE_INTERVAL_S = 5.0
 MAX_RAPID_MAINTENANCE = 3
 
 
