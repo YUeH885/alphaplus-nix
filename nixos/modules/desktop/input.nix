@@ -6,6 +6,7 @@ let
   gtkCache = "/run/alphaplus/gtk3-immodules.cache";
   kwinrc = pkgs.writeText "alphaplus-kwinrc" ''
     [Wayland]
+    DoubleTapWakeup=false
     InputMethod=/run/current-system/sw/share/applications/fyi.fortime.Fcitx5Osk.KwinLauncher.desktop
 
     [Xwayland]
