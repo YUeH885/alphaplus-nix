@@ -7,11 +7,13 @@
 #include <main.h>
 #include <workspace.h>
 
-#include <KSharedConfig>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
 #include <QScopedValueRollback>
 
 #include <cmath>
@@ -28,20 +30,24 @@ const auto sensorPath = u"/net/hadess/SensorProxy"_s;
 const auto propertiesInterface = u"org.freedesktop.DBus.Properties"_s;
 const auto controlPath = u"/org/alphaplus/AutomaticBrightness"_s;
 const auto sensorConnection = u"alphaplus-automatic-brightness"_s;
+const auto statePath = u"/var/lib/alphaplus/display/brightness.json"_s;
+const auto loginService = u"org.freedesktop.login1"_s;
+const auto loginSessionPath = u"/org/freedesktop/login1/session/auto"_s;
+const auto loginSessionInterface = u"org.freedesktop.login1.Session"_s;
+const auto backlightSubsystem = u"backlight"_s;
+const auto backlightDevice = u"ae94000.dsi.0"_s;
 const auto sunlightControl = u"/sys/class/backlight/ae94000.dsi.0/device/sunlight_enhancement"_s;
 } // namespace
 
 AutomaticBrightnessController::AutomaticBrightnessController(QObject *parent)
     : QObject(parent)
-    , m_config(kwinApp()->config(), u"SW43410Brightness"_s)
     , m_sensorBus(QDBusConnection::connectToBus(QDBusConnection::SystemBus, sensorConnection))
     , m_sensorWatcher(sensorService, m_sensorBus, QDBusServiceWatcher::WatchForOwnerChange)
     , m_light{u"Light"_s, u"HasAmbientLight"_s, u"LightLevel"_s}
     , m_orientation{u"Accelerometer"_s, u"HasAccelerometer"_s, u"AccelerometerOrientation"_s}
     , m_proximity{u"Proximity"_s, u"HasProximity"_s, u"ProximityNear"_s}
-    , m_enabled(m_config.readEntry("Enabled", false))
 {
-    m_policy.setPreference(m_config.readEntry("Lux", -1.0), m_config.readEntry("Index", -1));
+    loadState();
     m_timer.setSingleShot(true);
     m_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_timer, &QTimer::timeout, this, &AutomaticBrightnessController::updateBrightness);
@@ -105,9 +111,51 @@ void AutomaticBrightnessController::SetEnabled(bool enabled)
         return;
     }
     m_enabled = enabled;
-    m_config.writeEntry("Enabled", enabled);
-    m_config.sync();
+    saveState();
     syncPanel();
+}
+
+void AutomaticBrightnessController::loadState()
+{
+    QFile file(statePath);
+    if (!file.exists()) {
+        return;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        qWarning("Could not read %s: %s", qPrintable(statePath), qPrintable(file.errorString()));
+        return;
+    }
+    const auto doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject()) {
+        qWarning("Invalid JSON in %s", qPrintable(statePath));
+        return;
+    }
+    const auto obj = doc.object();
+    m_enabled = obj.value(u"enabled"_s).toBool(false);
+    const auto lux = obj.value(u"lux"_s);
+    const auto index = obj.value(u"index"_s);
+    if (lux.isDouble() && index.isDouble()) {
+        m_policy.setPreference(lux.toDouble(), index.toInt());
+    }
+}
+
+void AutomaticBrightnessController::saveState() const
+{
+    QJsonObject obj{{u"enabled"_s, m_enabled}};
+    if (const auto pref = m_policy.preference()) {
+        obj.insert(u"lux"_s, pref->first);
+        obj.insert(u"index"_s, pref->second);
+    }
+    const auto data = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+
+    QSaveFile file(statePath);
+    // Keep the shared state group-writable so both Plasma and SDDM (video group) share one setting.
+    constexpr auto perms = QFileDevice::ReadOwner | QFileDevice::WriteOwner
+        | QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther;
+    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(perms)
+        || file.write(data) != data.size() || !file.commit()) {
+        qWarning("Could not save %s: %s", qPrintable(statePath), qPrintable(file.errorString()));
+    }
 }
 
 void AutomaticBrightnessController::sensorChanged(
@@ -284,8 +332,16 @@ void AutomaticBrightnessController::syncPanel()
         m_panel->setAutoBrightnessAvailable(false);
     }
     const bool nativeAuto = m_panel->automaticBrightness();
-    const bool manual = !m_enabled || m_panel->lastBrightnessAdjustmentReason() == BackendOutput::BrightnessReason::ManualAdjustment;
     const double brightness = m_panel->brightnessSetting();
+    if (useDirectBacklight()) {
+        // Keep compositor brightness at unity so KWin does not software-dim over the hardware backlight.
+        if (nativeAuto || brightness != 1.0) {
+            applyBrightness(1.0, BackendOutput::BrightnessReason::AutomaticBrightness);
+        }
+        return;
+    }
+
+    const bool manual = !m_enabled || m_panel->lastBrightnessAdjustmentReason() == BackendOutput::BrightnessReason::ManualAdjustment;
     const double target = manual ? Sw43410Brightness::clampManualBrightness(brightness) : brightness;
     if (nativeAuto || target != brightness) {
         applyBrightness(target, manual ? BackendOutput::BrightnessReason::ManualAdjustment
@@ -327,6 +383,7 @@ void AutomaticBrightnessController::resetBrightness()
     m_timer.stop();
     stopSunlightEnhancement();
     m_light.reading.clear();
+    m_directLevel.reset();
     m_policy.reset();
 }
 
@@ -342,8 +399,12 @@ void AutomaticBrightnessController::updateBrightness()
     if (update.deadline) {
         m_timer.start(std::chrono::ceil<std::chrono::milliseconds>(*update.deadline - now));
     }
-    if (update.brightness && *update.brightness != m_panel->brightnessSetting()) {
-        applyBrightness(*update.brightness, BackendOutput::BrightnessReason::AutomaticBrightness);
+    if (update.brightness) {
+        if (useDirectBacklight()) {
+            applyDirectBacklight(*update.brightness);
+        } else if (*update.brightness != m_panel->brightnessSetting()) {
+            applyBrightness(*update.brightness, BackendOutput::BrightnessReason::AutomaticBrightness);
+        }
     }
     if (update.brightness) {
         switch (m_policy.evaluateSunlight(*lux)) {
@@ -362,6 +423,37 @@ void AutomaticBrightnessController::updateBrightness()
             break;
         }
     }
+}
+
+bool AutomaticBrightnessController::useDirectBacklight() const
+{
+    // SDDM greeter runs without PowerDevil, leaving KWin with no ExternalBrightnessDeviceV1.
+    return !kwinApp()->supportsLockScreen() && m_panel && !m_panel->brightnessDevice();
+}
+
+void AutomaticBrightnessController::applyDirectBacklight(double brightness)
+{
+    const quint32 level = Sw43410Brightness::panelLevel(brightness);
+    if (m_directLevel == level) {
+        return;
+    }
+    m_directLevel = level;
+
+    auto request = QDBusMessage::createMethodCall(
+        loginService, loginSessionPath, loginSessionInterface, u"SetBrightness"_s);
+    request << backlightSubsystem << backlightDevice << level;
+    auto *watcher = new QDBusPendingCallWatcher(m_sensorBus.asyncCall(request), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, level](auto *call) {
+        const QDBusPendingReply<> reply = *call;
+        call->deleteLater();
+        if (reply.isError()) {
+            qWarning("Could not set SW43410 backlight level %u: %s",
+                     level, qPrintable(reply.error().message()));
+            if (m_directLevel == level) {
+                m_directLevel.reset();
+            }
+        }
+    });
 }
 
 bool AutomaticBrightnessController::setSunlightEnhancement(bool enabled)
@@ -389,7 +481,8 @@ void AutomaticBrightnessController::stopSunlightEnhancement()
 
 void AutomaticBrightnessController::manualBrightnessChanged()
 {
-    if (!m_panel || m_panel->lastBrightnessAdjustmentReason() != BackendOutput::BrightnessReason::ManualAdjustment) {
+    if (useDirectBacklight() || !m_panel
+        || m_panel->lastBrightnessAdjustmentReason() != BackendOutput::BrightnessReason::ManualAdjustment) {
         return;
     }
     syncPanel();
@@ -397,9 +490,7 @@ void AutomaticBrightnessController::manualBrightnessChanged()
     if (const auto lux = lightLevel()) {
         const int index = Sw43410Brightness::preferenceIndex(m_panel->brightnessSetting());
         m_policy.setManualPreference(*lux, index);
-        m_config.writeEntry("Lux", *lux);
-        m_config.writeEntry("Index", index);
-        m_config.sync();
+        saveState();
     } else {
         m_policy.cancelTransition();
     }

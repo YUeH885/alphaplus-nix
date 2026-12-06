@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 namespace KWin
 {
@@ -108,6 +109,14 @@ public:
         }
     }
 
+    std::optional<std::pair<double, int>> preference() const
+    {
+        if (!m_preference) {
+            return std::nullopt;
+        }
+        return std::pair{m_preference->lux, m_preference->index};
+    }
+
     void setManualPreference(double lux, int index)
     {
         if (lux < 0 || !std::isfinite(lux) || index < 10 || index > 255) {
@@ -119,9 +128,14 @@ public:
         m_highStep = 0;
     }
 
+    static std::uint32_t panelLevel(double brightness)
+    {
+        return static_cast<std::uint32_t>(std::lround(std::lerp(1.0, 1023.0, std::clamp(brightness, 0.0, 1.0))));
+    }
+
     static int preferenceIndex(double brightness)
     {
-        const int level = std::lround(std::lerp(1, 1023, std::clamp(brightness, 0.0, 1.0)));
+        const int level = static_cast<int>(panelLevel(brightness));
         const auto end = panelLevels.begin() + 256;
         const auto first = panelLevels.begin() + 10;
         const auto pos = std::lower_bound(first, end, level);

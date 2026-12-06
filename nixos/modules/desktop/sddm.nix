@@ -53,6 +53,8 @@ in
     };
   };
 
+  users.users.sddm.extraGroups = [ "video" ];
+
   systemd.tmpfiles.rules = [
     "d /var/lib/sddm/.config 0755 sddm sddm -"
     "C /var/lib/sddm/.config/kwinoutputconfig.json 0644 sddm sddm - ${greeterConfig}"

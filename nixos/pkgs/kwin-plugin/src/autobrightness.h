@@ -6,7 +6,6 @@
 
 #include <core/backendoutput.h>
 
-#include <KConfigGroup>
 #include <QDBusConnection>
 #include <QDBusServiceWatcher>
 #include <QObject>
@@ -51,6 +50,8 @@ private:
         QVariant reading{};
     };
 
+    void loadState();
+    void saveState() const;
     bool available() const;
     void setSubscription(Sensor &sensor, bool requested);
     void refreshAvailability();
@@ -63,12 +64,13 @@ private:
     void syncSensors();
     void resetBrightness();
     void updateBrightness();
+    bool useDirectBacklight() const;
+    void applyDirectBacklight(double brightness);
     bool setSunlightEnhancement(bool enabled);
     void stopSunlightEnhancement();
     void manualBrightnessChanged();
     void applyBrightness(double brightness, BackendOutput::BrightnessReason reason);
 
-    KConfigGroup m_config;
     QDBusConnection m_sensorBus;
     QDBusServiceWatcher m_sensorWatcher;
     QPointer<BackendOutput> m_panel;
@@ -79,8 +81,9 @@ private:
     Sensor m_orientation;
     Sensor m_proximity;
     QString m_unit;
+    std::optional<quint32> m_directLevel;
     unsigned m_ownerGeneration = 0;
-    bool m_enabled;
+    bool m_enabled = false;
     bool m_reportedEnabled = false;
     bool m_reportedAvailable = false;
     bool m_occluded = false;

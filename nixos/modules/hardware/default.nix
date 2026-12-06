@@ -48,6 +48,7 @@ in
   users.groups.feedbackd = { };
 
   systemd.tmpfiles.rules = [
+    "d /var/lib/alphaplus/display 2775 root video -"
     "L+ /usr/share/feedbackd - - - - /run/current-system/sw/share/feedbackd"
   ];
 }

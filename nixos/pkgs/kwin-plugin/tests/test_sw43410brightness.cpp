@@ -104,6 +104,19 @@ void testInvalidLuxResetsPolicy()
     assert(reinit.deadline.has_value());
 }
 
+void testPanelLevelMapping()
+{
+    assert(Sw43410Brightness::panelLevel(0.0) == 1);
+    assert(Sw43410Brightness::panelLevel(1.0) == 1023);
+    assert(Sw43410Brightness::panelLevel(Sw43410Brightness::clampManualBrightness(1.0)) == 777);
+
+    Sw43410Brightness policy;
+    assert(!policy.preference().has_value());
+    policy.setPreference(97.0, 171);
+    const auto pref = policy.preference();
+    assert(pref.has_value() && pref->first == 97.0 && pref->second == 171);
+}
+
 } // namespace
 
 int main()
@@ -111,6 +124,7 @@ int main()
     testManualOverrideCancelsPendingAndAnchorsLux();
     testSunlightCooldownLatch();
     testInvalidLuxResetsPolicy();
+    testPanelLevelMapping();
     std::cout << "All Sw43410Brightness tests passed\n";
     return 0;
 }
