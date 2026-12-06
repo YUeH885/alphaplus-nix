@@ -30,6 +30,9 @@ in
   systemd.settings.Manager = {
     LogTarget = "journal";
     ShowStatus = false;
+    # qcom_wdt max_timeout on SM8150 sleep_clk is 31s.
+    RuntimeWatchdogSec = "30s";
+    RebootWatchdogSec = "30s";
   };
   services.journald.settings.Journal = {
     SystemMaxUse = "200M";
