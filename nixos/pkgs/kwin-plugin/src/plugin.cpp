@@ -28,9 +28,8 @@ public:
         }
         m_helperDBus = std::make_unique<KWinHelperDBus>(m_keyboard.get(), this);
 
-        if (kwinApp()->supportsLockScreen()) {
-            m_lockScreen = std::make_unique<LockScreenPolicyController>(this);
-        } else {
+        m_lockScreen = std::make_unique<LockScreenPolicyController>(this);
+        if (!kwinApp()->supportsLockScreen()) {
             // SDDM greeter launches kwin_wayland with --no-lockscreen and without PowerDevil.
             m_greeterPower = std::make_unique<GreeterPowerKeyFilter>();
         }

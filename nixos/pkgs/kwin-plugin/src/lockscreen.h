@@ -26,10 +26,10 @@ private:
     };
 
     void refreshPanel();
-    void updateLockState();
-    void applyLockedPolicy();
-    void restoreDesktopPolicy();
-    void applyOutputPolicy(BackendOutput::AutoRotationPolicy policy, OutputTransform::Kind transform);
+    void syncPolicy();
+    void saveCurrentOutput();
+    void applyOutputPolicy(BackendOutput::AutoRotationPolicy policy,
+                           std::optional<OutputTransform::Kind> transform);
     void persistSaved(const SavedOutput &saved);
     std::optional<SavedOutput> loadSaved() const;
     void clearSaved();
@@ -38,6 +38,7 @@ private:
     QPointer<BackendOutput> m_panel;
     std::optional<SavedOutput> m_saved;
     bool m_locked = false;
+    bool m_pausedForDpms = false;
 };
 
 } // namespace KWin

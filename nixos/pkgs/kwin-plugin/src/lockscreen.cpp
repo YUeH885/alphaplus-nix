@@ -117,19 +117,30 @@ LockScreenPolicyController::LockScreenPolicyController(QObject *parent)
 {
     connect(kwinApp()->outputBackend(), &OutputBackend::outputsQueried,
             this, &LockScreenPolicyController::refreshPanel, Qt::QueuedConnection);
-    if (auto *server = waylandServer()) {
-        connect(server, &WaylandServer::lockStateChanged,
-                this, &LockScreenPolicyController::updateLockState);
+    if (kwinApp()->supportsLockScreen()) {
+        if (auto *server = waylandServer()) {
+            connect(server, &WaylandServer::lockStateChanged,
+                    this, &LockScreenPolicyController::syncPolicy);
+        }
     }
 
     refreshPanel();
-    updateLockState();
+    syncPolicy();
 }
 
 LockScreenPolicyController::~LockScreenPolicyController()
 {
-    if (m_locked && m_saved && !kwinApp()->isTerminating()) {
-        restoreDesktopPolicy();
+    if (!kwinApp()->isTerminating() && (m_locked || m_pausedForDpms)) {
+        if (m_locked && kwinApp()->supportsLockScreen()) {
+            if (auto *im = kwinApp()->inputMethod()) {
+                im->setInputMethodCommand(desktopInputMethodCommand());
+            }
+        }
+        if (m_saved && m_panel) {
+            applyOutputPolicy(m_saved->autoRotation, m_saved->manualTransform);
+            m_saved.reset();
+            clearSaved();
+        }
     }
 }
 
@@ -142,63 +153,88 @@ void LockScreenPolicyController::refreshPanel()
     if (m_panel == panel) {
         return;
     }
+    if (m_panel) {
+        disconnect(m_panel, nullptr, this, nullptr);
+    }
     m_panel = panel;
     if (!m_panel) {
         return;
     }
 
-    if (m_locked) {
-        applyOutputPolicy(BackendOutput::AutoRotationPolicy::Never, OutputTransform::Normal);
-    } else if (m_saved) {
-        restoreDesktopPolicy();
-    }
+    connect(m_panel, &BackendOutput::dpmsModeChanged,
+            this, &LockScreenPolicyController::syncPolicy, Qt::QueuedConnection);
+    connect(m_panel, &BackendOutput::enabledChanged,
+            this, &LockScreenPolicyController::syncPolicy, Qt::QueuedConnection);
+    syncPolicy();
 }
 
-void LockScreenPolicyController::updateLockState()
+void LockScreenPolicyController::saveCurrentOutput()
 {
-    const bool locked = waylandServer() && waylandServer()->isScreenLocked();
-    if (locked) {
-        applyLockedPolicy();
-    } else if (m_locked || m_saved) {
-        restoreDesktopPolicy();
-    }
-}
-
-void LockScreenPolicyController::applyLockedPolicy()
-{
-    if (m_locked) {
+    if (m_saved || !m_panel) {
         return;
     }
-    if (!m_saved && m_panel) {
-        SavedOutput saved{
-            .autoRotation = m_panel->autoRotationPolicy(),
-            .manualTransform = m_panel->manualTransform().kind(),
-        };
-        m_saved = saved;
-        persistSaved(saved);
-    }
-    if (auto *im = kwinApp()->inputMethod()) {
-        im->setInputMethodCommand(lockInputMethodCommand());
-    }
-    applyOutputPolicy(BackendOutput::AutoRotationPolicy::Never, OutputTransform::Normal);
-    m_locked = true;
+    SavedOutput saved{
+        .autoRotation = m_panel->autoRotationPolicy(),
+        .manualTransform = m_panel->manualTransform().kind(),
+    };
+    m_saved = saved;
+    persistSaved(saved);
 }
 
-void LockScreenPolicyController::restoreDesktopPolicy()
+void LockScreenPolicyController::syncPolicy()
 {
-    if (auto *im = kwinApp()->inputMethod()) {
-        im->setInputMethodCommand(desktopInputMethodCommand());
+    const bool locked = kwinApp()->supportsLockScreen() && waylandServer()
+        && waylandServer()->isScreenLocked();
+    const bool dpmsOff = m_panel && (!m_panel->isEnabled()
+        || m_panel->dpmsMode() != BackendOutput::DpmsMode::On);
+
+    if (locked) {
+        saveCurrentOutput();
+        if (!m_locked) {
+            if (auto *im = kwinApp()->inputMethod()) {
+                im->setInputMethodCommand(lockInputMethodCommand());
+            }
+            m_locked = true;
+        }
+        m_pausedForDpms = false;
+        if (m_panel && (m_panel->autoRotationPolicy() != BackendOutput::AutoRotationPolicy::Never
+            || m_panel->manualTransform().kind() != OutputTransform::Normal)) {
+            applyOutputPolicy(BackendOutput::AutoRotationPolicy::Never, OutputTransform::Normal);
+        }
+        return;
     }
+
+    if (m_locked) {
+        if (auto *im = kwinApp()->inputMethod()) {
+            im->setInputMethodCommand(desktopInputMethodCommand());
+        }
+        m_locked = false;
+    }
+
+    if (dpmsOff) {
+        /*
+         * Pause KWin's built-in OrientationSensor while the panel is off so
+         * iio-sensor-proxy releases the SLPI accelerometer stream.
+         */
+        if (m_panel->autoRotationPolicy() != BackendOutput::AutoRotationPolicy::Never) {
+            saveCurrentOutput();
+            applyOutputPolicy(BackendOutput::AutoRotationPolicy::Never, std::nullopt);
+            m_pausedForDpms = true;
+        }
+        return;
+    }
+
+    m_pausedForDpms = false;
     if (m_saved && m_panel) {
         applyOutputPolicy(m_saved->autoRotation, m_saved->manualTransform);
         m_saved.reset();
         clearSaved();
     }
-    m_locked = false;
 }
 
 void LockScreenPolicyController::applyOutputPolicy(
-    BackendOutput::AutoRotationPolicy policy, OutputTransform::Kind transform)
+    BackendOutput::AutoRotationPolicy policy,
+    std::optional<OutputTransform::Kind> transform)
 {
     if (!m_panel || !workspace()) {
         return;
@@ -206,12 +242,14 @@ void LockScreenPolicyController::applyOutputPolicy(
     OutputConfiguration config;
     const auto change = config.changeSet(m_panel);
     change->autoRotationPolicy = policy;
-    change->manualTransform = OutputTransform(transform);
-    if (policy == BackendOutput::AutoRotationPolicy::Never) {
-        change->transform = OutputTransform(transform);
+    if (transform) {
+        change->manualTransform = OutputTransform(*transform);
+        if (policy == BackendOutput::AutoRotationPolicy::Never) {
+            change->transform = OutputTransform(*transform);
+        }
     }
     if (const auto result = workspace()->applyOutputConfiguration(config); !result) {
-        qWarning("Could not apply lockscreen output policy: %s", qPrintable(result.error().message));
+        qWarning("Could not apply panel output policy: %s", qPrintable(result.error().message));
     }
 }
 
