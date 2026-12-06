@@ -9,6 +9,7 @@
 - **充电阈值与旁路供电**：在 Plasma 电源管理中设置充电范围，通过托盘「Bypass Charging」开关控制旁路供电。充电辅助程序将阈值和旁路状态写入内核，读回确认后保存到 `/var/lib/alphaplus-charge-control/settings.json`。启动服务在电池设备就绪后恢复设置。 [充电辅助程序](../../nixos/pkgs/bypass-charging/charge-control.cpp) · [启动服务](../../nixos/modules/hardware/charging.nix)
 - **电池健康数据**：Gen4 燃料计在自动充电、上限为 100%、电池温度为 15–44.5°C 时，可从不高于 15% 的内部电量开始学习。充电正常终止后，驱动根据库仑计读数计算满充容量，在 PM8150 SDAM 中保存结果，并通过 `power_supply` 更新 UPower。驱动在启动时恢复已有的校准结果和有效循环记录。
 
-## 未实现
+## 限制与未实现
 
+- **AOSD（AOSS Deep Sleep）被原厂 AOP 固件禁用**：`s2idle` 下 `/sys/kernel/debug/qcom_stats/aosd` 恒为 `Count: 0` 并非 Linux 侧阻塞，而是实机 `aop_a`/`aop_b` 量产固件（`AOP.HO.1.1-00231`，`OEM_IMAGE_VERSION_STRING=MCSBS8R3`，SHA-256 `3c0a8687fede3a69966cb4769fb4617cd06115f471f5d20cced3b2702ba00087`）在编译期禁用了 AOSD 入口。反汇编确认：`aop_sleep_main`（`0x0000c1ae..0x0000c1cc`）在使能触发 `aop_aoss_sleep`（`0x000e62b8`）的唯一中断 IRQ `126` 前读取 `0x000e0fd0`（`g_allow_aoss_sleep`），该值在 `DATA_RAM` 中初始化为 `0` 且全镜像无任何写回非零值的代码，同时未编入 `aoss_slp`/`cx_mol`/`ddr_mol` 等 QMP 调试开关。由于 AOP 镜像受 Secure Boot 签名保护，该机最深可用硬件休眠态为 `CXSD` + `DDR` 塌陷（`modem`/`adsp`/`cdsp`/`slpi` 均可正常休眠，待机功耗优化以提升 `cxsd`/`ddr` 连续驻留率与降低外设静态电流为主）。
 - **外部计量校准**：USB 电流与 MID 电压直接读取 ADC5 原始转换，无出厂外接仪表校准补偿表。
