@@ -12,4 +12,3 @@
 ## 限制与未实现
 
 - **TDMB 广播**：韩国版 `spi8`（`0xa80000`）`lge,tdmb` 无内核驱动。
-- **UEFI 直接引导**：主引导链走 U-Boot `extlinux`，未在 NixOS 中配置独立 UEFI 启动入口。
