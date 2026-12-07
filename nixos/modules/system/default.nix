@@ -7,7 +7,10 @@ let
   # than `[ -w ]` because irqbalance runs as root.
   irqbalancePolicy = pkgs.writeShellScript "alphaplus-irqbalance-policy" ''
     affinity="/proc/irq/$2/smp_affinity"
-    if [ -f "$affinity" ] && [ "$(${pkgs.coreutils}/bin/stat -c %a "$affinity")" = 644 ]; then
+    # Keep qcom_wdt bark on CPU0 so a wedged secondary core cannot suppress watchdog panics.
+    if [ -e "/proc/irq/$2/wdt_bark" ]; then
+      printf '%s\n' 'ban=true'
+    elif [ -f "$affinity" ] && [ "$(${pkgs.coreutils}/bin/stat -c %a "$affinity")" = 644 ]; then
       printf '%s\n' 'balance_level=core'
     else
       printf '%s\n' 'ban=true'
@@ -46,7 +49,9 @@ in
     ];
   };
   boot.kernel.sysctl = {
-    "kernel.watchdog_thresh" = 30;
+    "kernel.hardlockup_all_cpu_backtrace" = 1;
+    "kernel.softlockup_all_cpu_backtrace" = 1;
+    "kernel.watchdog_thresh" = 15;
     "vm.dirty_expire_centisecs" = 500;
     "vm.stat_interval" = 10;
     "vm.swappiness" = 180;
