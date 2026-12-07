@@ -41,6 +41,14 @@ rustPlatform.buildRustPackage {
     ./patches/0003-overlay-desktop-keyboard.patch
   ];
 
+  # Replace layershellev's hardcoded 20 ms timer + unconditional Wayland
+  # roundtrip with an event-driven dispatch loop to stop 50 Hz idle wakeups.
+  postPatch = ''
+    layershellev_dir=$(find "$cargoDepsCopy" -maxdepth 3 -type d -name 'layershellev-*' | head -n 1)
+    test -n "$layershellev_dir"
+    patch -p1 -d "$layershellev_dir" < ${./patches/0004-layershellev-event-driven-loop.patch}
+  '';
+
   cargoHash = "sha256-Zx3wPuIrvWbLsMWtCP0efq1rLolVMS94xlKaaFqgJeA=";
 
   # Build without custom-action-http-api to avoid pulling OpenSSL/reqwest into the OSK closure.
