@@ -112,9 +112,7 @@ fastboot reboot
 
 ## 排障与回滚
 
-内核控制台和 Oops 记录由 `pstore_blk` 写入 UFS 的 `pstore` 分区。启动时，`alphaplus-pstore-blk.service` 加载后端，再归档上一轮已写入的记录。
-
-启用 `CONFIG_PSTORE_BLK_START_KB` 的内核从 `0x101000` 开始写入 Linux 日志，避开 ABL 使用的前 1 MiB 及紧随其后的元数据。控制台占用 128 KiB，之后是从 `0x121000` 开始的三块 256 KiB 转储区。UFS 控制器仍可访问时，`panic_write` 通过轮询写入 panic 转储。
+内核控制台、pmsg 与 Oops/Panic 转储由 `ramoops@b0000000`（1 MiB、`ecc-size=16`：`record=128 KiB×4`、`console=256 KiB`、`pmsg=256 KiB`）直接写入 DRAM，无需依赖 UFS 或中断。重启或 panic 时，内核以 `reboot=w` 调用 `qcom_scm` `DEASSERT_PS_HOLD`（`0x02000902`）保持 PM8150 `WARM_RESET` 触发 DRAM 自刷新；随后 LG ABL 将 `0xb0000000..0xb00fffff` 备份至 UFS `pstore` 分区并执行冷重启，U-Boot 启动内核前将前 1 MiB 回搬到 `0xb0000000`，由原生 `systemd-pstore.service` 归档至 `/var/lib/systemd/pstore/`，最后由 `alphaplus-pstore-clear.service` 清零 `pstore` 分区前 1 MiB。
 
 ```bash
 ssh root@alphaplus 'journalctl -b -1 -k --no-pager'

@@ -9,6 +9,7 @@
 
   boot.kernelParams = [
     "console=tty0"
+    "reboot=w"
   ];
 
   # CONFIG_MAGIC_SYSRQ and CONFIG_COMPAT are disabled in alphaplus-kernel.config;
@@ -18,7 +19,6 @@
     "-vm.mmap_rnd_compat_bits" = 16;
   };
 
-  boot.extraModprobeConfig = builtins.readFile ../../files/modprobe/alphaplus-pstore.conf;
   boot.blacklistedKernelModules = [ "msm" ];
 
   systemd.services.alphaplus-gpu-module = {
@@ -33,20 +33,25 @@
     };
   };
 
-  # The backend exposes previous-boot records after the usual sysinit archive step.
-  systemd.services.systemd-pstore.enable = false;
-  systemd.services.alphaplus-pstore-blk = {
-    description = "Load and archive persistent kernel logs";
+  # LG ABL copies DRAM 0xb0000000..0xb00fffff to the pstore partition on warm
+  # reset and U-Boot restores it before booting Linux; clear the partition
+  # once systemd-pstore has archived /sys/fs/pstore so logs are not replayed.
+  systemd.services.alphaplus-pstore-clear = {
+    description = "Clear archived warm-reset pstore backup partition";
     wantedBy = [ "multi-user.target" ];
     requires = [ "dev-disk-by\\x2dpartlabel-pstore.device" ];
-    after = [ "dev-disk-by\\x2dpartlabel-pstore.device" ];
-    unitConfig.RequiresMountsFor = [ "/sys/fs/pstore" "/var/lib/systemd/pstore" ];
+    after = [ "systemd-pstore.service" "dev-disk-by\\x2dpartlabel-pstore.device" ];
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = "${pkgs.kmod}/bin/modprobe pstore_blk";
-      ExecStartPost = "${config.systemd.package}/lib/systemd/systemd-pstore";
       RemainAfterExit = true;
-      StateDirectory = "systemd/pstore";
+      ExecStart = pkgs.writeShellScript "alphaplus-pstore-clear" ''
+        set -eu
+        dev=/dev/disk/by-partlabel/pstore
+        sig="$(${pkgs.coreutils}/bin/dd if="$dev" bs=4 count=1 status=none | ${pkgs.coreutils}/bin/od -An -tx1 | ${pkgs.coreutils}/bin/tr -d ' \n')"
+        if [ "$sig" != "00000000" ]; then
+          ${pkgs.coreutils}/bin/dd if=/dev/zero of="$dev" bs=4096 count=256 conv=fsync status=none
+        fi
+      '';
     };
   };
 

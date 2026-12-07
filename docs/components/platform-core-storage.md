@@ -7,7 +7,7 @@
   - UFS（`qcom,sm8150-ufshc`、QMP UFS PHY、`CONFIG_SCSI_UFS_BSG=y`）内建于内核；MicroSD（SDHCI，GPIO96 卡槽检测）可用。
   - `PARTLABEL=product_a`（2 GiB ext4）挂载为 `/boot`，`PARTLABEL=linux`（64 GiB F2FS，`zstd` 全文件压缩、`compress_chksum`、`data_flush`、`fsync_mode=strict`、`atgc`、`gc_merge`、`lazytime`、`checkpoint_merge`、`errors=remount-ro`，并设 `cp_interval=20` 及激活阶段 `sync -f /etc /var/lib/nixos`）挂载为 `/`，内存交换使用 `zramSwap`（`zstd`）。
 - **引导链与 Slot 确认**：ABL 从 `boot_a` 加载 U-Boot（`lmg820n_defconfig`，保留 `simple-framebuffer`，支持图形菜单、USB Fastboot、CDC ACM、UMS 与 UEFI 入口），默认通过 `extlinux` 读取 `/boot/extlinux/extlinux.conf` 引导 NixOS（支持 `sysboot -p` 选旧条目）；启动后 `qbootctl.service` 执行 `qbootctl -m` 确认槽位健康。
-- **看门狗与崩溃日志**：`qcom-wdt` 在系统挂起时暂停、唤醒后恢复；`alphaplus-pstore-blk.service` 加载 `pstore_blk` 将崩溃日志写入 `pstore` 分区。
+- **看门狗与崩溃日志**：`qcom-wdt` 在系统挂起时暂停、唤醒后恢复，并将 `wdt_bark` 保持在 CPU0；内核通过 `reboot=w` 走 `qcom_scm` `DEASSERT_PS_HOLD` 热重启保留 1 MiB `ramoops@b0000000`（`ecc=16`），由 ABL 备份到 UFS `pstore` 分区、U-Boot 回搬至 `0xb0000000`，再由 `systemd-pstore.service` 归档并经 `alphaplus-pstore-clear.service` 清零分区。
 
 ## 限制与未实现
 
