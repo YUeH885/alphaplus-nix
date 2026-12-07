@@ -71,18 +71,20 @@ let
     } ''
       python3 ${../../files/desktop/trim-qt-wrapper.py} "${pkg}/${binRelPath}" "${pkgs.runtimeShell}" "$out"
     '';
-  mkTrimmedPlasmaService = { pkg, bin, args ? "", after ? [ ], serviceConfig ? { } }: {
+  mkTrimmedPlasmaService = { pkg, bin, args ? "", after ? [ ], environment ? { }, serviceConfig ? { } }: {
     overrideStrategy = "asDropin";
     enableDefaultPath = false;
     after = [ "dbus.service" ] ++ after;
-    environment.XDG_DATA_DIRS = lib.concatStringsSep ":" [
-      "%h/.local/share"
-      "%h/.nix-profile/share"
-      "%h/.local/state/nix/profile/share"
-      "/etc/profiles/per-user/%u/share"
-      "/nix/var/nix/profiles/default/share"
-      "/run/current-system/sw/share"
-    ];
+    environment = {
+      XDG_DATA_DIRS = lib.concatStringsSep ":" [
+        "%h/.local/share"
+        "%h/.nix-profile/share"
+        "%h/.local/state/nix/profile/share"
+        "/etc/profiles/per-user/%u/share"
+        "/nix/var/nix/profiles/default/share"
+        "/run/current-system/sw/share"
+      ];
+    } // environment;
     serviceConfig = {
       ExecStart = [ "" "${mkTrimmedExec pkg bin}${lib.optionalString (args != "") " ${args}"}" ];
     } // serviceConfig;
@@ -208,6 +210,8 @@ in
     plasma-powerdevil = mkTrimmedPlasmaService {
       pkg = pkgs.kdePackages.powerdevil;
       bin = "libexec/org_kde_powerdevil";
+      # Disable libddcutil's 10 Hz display_recheck and 2 Hz sleep_watch polling threads.
+      environment.POWERDEVIL_NO_DDCUTIL = "1";
     };
 
     plasma-polkit-agent = mkTrimmedPlasmaService {
