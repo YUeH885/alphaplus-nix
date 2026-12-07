@@ -46,7 +46,9 @@ in
     ];
   };
   boot.kernel.sysctl = {
+    "kernel.watchdog_thresh" = 30;
     "vm.dirty_expire_centisecs" = 500;
+    "vm.stat_interval" = 10;
     "vm.swappiness" = 180;
     "vm.watermark_boost_factor" = 0;
     "vm.watermark_scale_factor" = 125;
