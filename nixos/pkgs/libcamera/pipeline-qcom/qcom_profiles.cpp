@@ -492,17 +492,17 @@ void interpolateCcm(const SensorProfile &profile, double cct,
 std::optional<int32_t> awbModePresetCct(int32_t mode)
 {
 	switch (mode) {
-	case controls::AwbIncandescent:
+	case controls::AwbModeIncandescent:
 		return 2850;
-	case controls::AwbTungsten:
+	case controls::AwbModeTungsten:
 		return 3200;
-	case controls::AwbFluorescent:
+	case controls::AwbModeFluorescent:
 		return 4000;
-	case controls::AwbIndoor:
+	case controls::AwbModeIndoor:
 		return 3500;
-	case controls::AwbDaylight:
+	case controls::AwbModeDaylight:
 		return 5500;
-	case controls::AwbCloudy:
+	case controls::AwbModeCloudy:
 		return 7000;
 	default:
 		return std::nullopt;
@@ -511,7 +511,7 @@ std::optional<int32_t> awbModePresetCct(int32_t mode)
 
 bool isSupportedAwbMode(int32_t mode)
 {
-	return mode == controls::AwbAuto || awbModePresetCct(mode).has_value();
+	return mode == controls::AwbModeAuto || awbModePresetCct(mode).has_value();
 }
 
 uint64_t monotonicNs()
@@ -573,7 +573,7 @@ Size selectPixInputSize(const SensorProfile &profile, const std::string &sensorM
 	return profile.nativeInputSize;
 }
 
-Size closestSize(Span<const Size> sizes, const Size &requested)
+Size closestSize(std::span<const Size> sizes, const Size &requested)
 {
 	auto distance = [&requested](const Size &candidate) {
 		double dx = static_cast<double>(candidate.width) / requested.width - 1.0;

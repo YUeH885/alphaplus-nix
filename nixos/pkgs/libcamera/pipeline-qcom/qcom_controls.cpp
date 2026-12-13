@@ -173,7 +173,7 @@ int QcomCameraData::queueFrameBuffer(FrameBuffer *buffer)
 	context.autoGain = autoGain_;
 	context.flickerMode = flickerMode_;
 	context.flickerPeriod = flickerPeriod_;
-	context.flickerDetected = flickerMode_ == controls::FlickerAuto ? flickerDetected_ : 0;
+	context.flickerDetected = flickerMode_ == controls::AeFlickerModeAuto ? flickerDetected_ : 0;
 	context.aeLocked = aeLocked_;
 	context.exposureValue = aeEnabled() ? aeEvValue(aeEvStep_) : 0.0f;
 	if (!aeEnabled()) {
@@ -480,7 +480,7 @@ int64_t QcomCameraData::frameDurationUs(int32_t lines) const
 	return std::llround(lines * lineDurationNs_ / 1000.0);
 }
 
-void QcomCameraData::setFrameDurationLimits(Span<const int64_t, 2> durations)
+void QcomCameraData::setFrameDurationLimits(std::span<const int64_t, 2> durations)
 {
 	const int64_t minDuration = frameDurationUs(minFrameLines_);
 	const int64_t maxDuration = frameDurationUs(maxFrameLines_);
@@ -519,8 +519,8 @@ int QcomCameraData::processControls(const ControlList &controls)
 	if (auto limits = controls.get(controls::FrameDurationLimits))
 		setFrameDurationLimits(*limits);
 	if (auto mode = controls.get(controls::AeFlickerMode)) {
-		if (*mode == controls::FlickerOff || *mode == controls::FlickerManual ||
-		    *mode == controls::FlickerAuto) {
+		if (*mode == controls::AeFlickerModeOff || *mode == controls::AeFlickerModeManual ||
+		    *mode == controls::AeFlickerModeAuto) {
 			if (*mode != flickerMode_) {
 				flickerMode_ = *mode;
 				flickerDetector_.reset();
@@ -901,7 +901,7 @@ void QcomCameraData::updateMetadata(Request *request, uint32_t sequence)
 	metadata.set(controls::ColourTemperature,
 		     static_cast<int32_t>(std::lround(appliedIfe.cct)));
 	metadata.set(controls::ColourCorrectionMatrix,
-		     Span<const float, 9>(appliedIfe.ccm));
+		     std::span<const float, 9>(appliedIfe.ccm));
 	metadata.set(controls::AwbEnable, appliedIfe.awbEnabled);
 	if (qtiAwb_ || lgAwb_)
 		metadata.set(controls::AwbMode, appliedIfe.awbMode);
@@ -923,7 +923,7 @@ void QcomCameraData::updateMetadata(Request *request, uint32_t sequence)
 		}
 		metadata.set(controls::AfMetering, context.afMetering);
 		if (!context.afWindows.empty())
-			metadata.set(controls::AfWindows, Span<const Rectangle>(context.afWindows));
+			metadata.set(controls::AfWindows, std::span<const Rectangle>(context.afWindows));
 	}
 	if (!sensor_->testPatternModes().empty())
 		metadata.set(controls::draft::TestPatternMode, context.testPatternMode);
@@ -938,7 +938,7 @@ void QcomCameraData::updateMetadata(Request *request, uint32_t sequence)
 	metadata.set(controls::AeState, context.aeState);
 	metadata.set(controls::AeFlickerMode, context.flickerMode);
 	metadata.set(controls::AeFlickerPeriod, context.flickerPeriod);
-	if (context.flickerMode == controls::FlickerAuto)
+	if (context.flickerMode == controls::AeFlickerModeAuto)
 		metadata.set(controls::AeFlickerDetected, context.flickerDetected);
 	metadata.set(controls::draft::FlashMode, context.flashMode);
 	metadata.set(controls::draft::FlashState, context.flashState);
@@ -964,8 +964,8 @@ void QcomCameraData::updateMetadata(Request *request, uint32_t sequence)
 					rects.push_back(f.rect);
 					scores.push_back(f.score);
 				}
-				metadata.set(controls::draft::FaceDetectFaceRectangles, Span<const Rectangle>(rects));
-				metadata.set(controls::draft::FaceDetectFaceScores, Span<const uint8_t>(scores));
+				metadata.set(controls::draft::FaceDetectFaceRectangles, std::span<const Rectangle>(rects));
+				metadata.set(controls::draft::FaceDetectFaceScores, std::span<const uint8_t>(scores));
 			}
 		} else if (qtiAwb_) {
 			if (faceRect_ && reportedFaceScore_ > 0) {
@@ -974,8 +974,8 @@ void QcomCameraData::updateMetadata(Request *request, uint32_t sequence)
 					static_cast<int32_t>(std::round(faceRect_->y * statsInputSize_.height)),
 					static_cast<int32_t>(std::round(faceRect_->width * statsInputSize_.width)),
 					static_cast<int32_t>(std::round(faceRect_->height * statsInputSize_.height)));
-				metadata.set(controls::draft::FaceDetectFaceRectangles, Span<const Rectangle>(&r, 1));
-				metadata.set(controls::draft::FaceDetectFaceScores, Span<const uint8_t>(&reportedFaceScore_, 1));
+				metadata.set(controls::draft::FaceDetectFaceRectangles, std::span<const Rectangle>(&r, 1));
+				metadata.set(controls::draft::FaceDetectFaceScores, std::span<const uint8_t>(&reportedFaceScore_, 1));
 			}
 		} else if (lgAwb_) {
 			if (!lgFaces_.empty() && reportedFaceScore_ > 0) {
@@ -985,8 +985,8 @@ void QcomCameraData::updateMetadata(Request *request, uint32_t sequence)
 					rects.emplace_back(f.x, f.y, f.width, f.height);
 					scores.push_back(reportedFaceScore_);
 				}
-				metadata.set(controls::draft::FaceDetectFaceRectangles, Span<const Rectangle>(rects));
-				metadata.set(controls::draft::FaceDetectFaceScores, Span<const uint8_t>(scores));
+				metadata.set(controls::draft::FaceDetectFaceRectangles, std::span<const Rectangle>(rects));
+				metadata.set(controls::draft::FaceDetectFaceScores, std::span<const uint8_t>(scores));
 			}
 		}
 	}

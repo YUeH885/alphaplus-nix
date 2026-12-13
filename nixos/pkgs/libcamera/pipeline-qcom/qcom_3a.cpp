@@ -40,7 +40,7 @@ void QcomCameraData::resetAwbProcessing()
 		lgBg_ = {};
 		lgFaces_.clear();
 		reportedFaceScore_ = 0;
-		if (awbEnabled_ && awbMode_ == controls::AwbAuto) {
+		if (awbEnabled_ && awbMode_ == controls::AwbModeAuto) {
 			setIfeWb(awbInitialGains_[0], awbInitialGains_[1], awbInitialGains_[2]);
 			colourTemperature_ = awbInitialCct_;
 			interpolateCcm(profile_, colourTemperature_, ccmQ7_);
@@ -50,7 +50,7 @@ void QcomCameraData::resetAwbProcessing()
 		qtiAwb_->reset();
 		faceRect_.reset();
 		reportedFaceScore_ = 0;
-		if (awbEnabled_ && awbMode_ == controls::AwbAuto) {
+		if (awbEnabled_ && awbMode_ == controls::AwbModeAuto) {
 			auto initial = profile_.awbConfiguration().initial;
 			auto gains = qtiAwb_->initialGains();
 			setIfeWb(gains[0], gains[1], gains[2]);
@@ -99,9 +99,9 @@ float QcomCameraData::estimateLux() const
 
 int32_t QcomCameraData::activeFlickerPeriod() const
 {
-	if (flickerMode_ == controls::FlickerManual)
+	if (flickerMode_ == controls::AeFlickerModeManual)
 		return flickerPeriod_;
-	if (flickerMode_ == controls::FlickerAuto)
+	if (flickerMode_ == controls::AeFlickerModeAuto)
 		return flickerDetected_;
 	return 0;
 }
@@ -254,7 +254,7 @@ void QcomCameraData::fetchStats()
 		double lux = aeLuxIndex(profile_, appliedIndex, *aecLuma_);
 		luxIndex_ = luxIndex_ ? *luxIndex_ * profile_.aeLuxFilterFactor +
 				       lux * (1.0 - profile_.aeLuxFilterFactor) : lux;
-		if (flickerMode_ == controls::FlickerAuto && sensorHeight_ > 0) {
+		if (flickerMode_ == controls::AeFlickerModeAuto && sensorHeight_ > 0) {
 			const double rowDurationNs =
 				(static_cast<double>(sensorHeight_) / QCOM_CAMSS_AWB_BG_V_NUM) *
 				lineDurationNs_;
@@ -266,7 +266,7 @@ void QcomCameraData::fetchStats()
 		syncAbf(false);
 	}
 	aeSettled_ = aeSettled;
-	if (awbEnabled_ && awbMode_ == controls::AwbAuto)
+	if (awbEnabled_ && awbMode_ == controls::AwbModeAuto)
 		updateAwb(aeSettled);
 	if (afEnabled_)
 		updateAf(request.timestamp, aeSettled);

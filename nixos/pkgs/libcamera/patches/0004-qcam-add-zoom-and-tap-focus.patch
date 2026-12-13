@@ -2,12 +2,13 @@ diff --git a/src/apps/qcam/main_window.cpp b/src/apps/qcam/main_window.cpp
 index 59c2aa6..5b26114 100644
 --- a/src/apps/qcam/main_window.cpp
 +++ b/src/apps/qcam/main_window.cpp
-@@ -8,17 +8,22 @@
+@@ -8,17 +8,23 @@
  #include "main_window.h"
  
  #include <assert.h>
 +#include <algorithm>
  #include <iomanip>
++#include <span>
  #include <string>
  
  #include <libcamera/camera_manager.h>
@@ -180,7 +181,7 @@ index 59c2aa6..5b26114 100644
 +	if (pendingFocus_) {
 +		controls.set(controls::AfMode, controls::AfModeAuto);
 +		controls.set(controls::AfMetering, controls::AfMeteringWindows);
-+		controls.set(controls::AfWindows, Span<const Rectangle>(&*pendingFocus_, 1));
++		controls.set(controls::AfWindows, std::span<const Rectangle>(&*pendingFocus_, 1));
 +		controls.set(controls::AfTrigger, controls::AfTriggerStart);
 +		pendingFocus_.reset();
 +	}

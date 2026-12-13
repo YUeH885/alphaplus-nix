@@ -57,7 +57,7 @@ CameraConfiguration::Status QcomCameraConfiguration::validate()
 
 		Size size = profile.defaultOutputSize;
 		if (cfg.size.width && cfg.size.height) {
-			Span<const Size> sizes(profile.outputSizes, profile.outputSizeCount);
+			std::span<const Size> sizes(profile.outputSizes, profile.outputSizeCount);
 			size = closestSize(sizes, cfg.size);
 		}
 		if (cfg.size != size) {
@@ -104,7 +104,7 @@ CameraConfiguration::Status QcomCameraConfiguration::validate()
 		} else {
 			rawSize = profile.fullInputSize;
 			if (cfg.size.width && cfg.size.height) {
-				Span<const Size> rawSizes(profile.rawSizes, profile.rawSizeCount);
+				std::span<const Size> rawSizes(profile.rawSizes, profile.rawSizeCount);
 				rawSize = closestSize(rawSizes, cfg.size);
 			}
 			sensorSize_ = rawSize;
@@ -664,9 +664,9 @@ int QcomCameraData::init(MediaEntity *sensorEntity, MediaEntity *pixEntity,
 	ctrls[&controls::AnalogueGainMode] = ControlInfo(controls::AnalogueGainModeValues,
 						       controls::AnalogueGainModeAuto);
 	ctrls[&controls::AeFlickerMode] = ControlInfo(
-		{ { ControlValue(controls::FlickerOff), ControlValue(controls::FlickerManual),
-		    ControlValue(controls::FlickerAuto) } },
-		ControlValue(controls::FlickerOff));
+		{ { ControlValue(controls::AeFlickerModeOff), ControlValue(controls::AeFlickerModeManual),
+		    ControlValue(controls::AeFlickerModeAuto) } },
+		ControlValue(controls::AeFlickerModeOff));
 	ctrls[&controls::AeFlickerPeriod] = ControlInfo(0, 1000000, 0);
 	ctrls[&controls::FrameDurationLimits] = frameDurationInfo_;
 	ctrls[&controls::draft::AeLock] = ControlInfo(false, true, false);
@@ -718,14 +718,14 @@ int QcomCameraData::init(MediaEntity *sensorEntity, MediaEntity *pixEntity,
 	ctrls[&controls::ColourGains] = ControlInfo(0.25f, 8.0f, 1.0f);
 	if (qtiAwb_ || lgAwb_) {
 		ctrls[&controls::AwbMode] = ControlInfo(
-			{ { ControlValue(controls::AwbAuto),
-			    ControlValue(controls::AwbIncandescent),
-			    ControlValue(controls::AwbTungsten),
-			    ControlValue(controls::AwbFluorescent),
-			    ControlValue(controls::AwbIndoor),
-			    ControlValue(controls::AwbDaylight),
-			    ControlValue(controls::AwbCloudy) } },
-			ControlValue(controls::AwbAuto));
+			{ { ControlValue(controls::AwbModeAuto),
+			    ControlValue(controls::AwbModeIncandescent),
+			    ControlValue(controls::AwbModeTungsten),
+			    ControlValue(controls::AwbModeFluorescent),
+			    ControlValue(controls::AwbModeIndoor),
+			    ControlValue(controls::AwbModeDaylight),
+			    ControlValue(controls::AwbModeCloudy) } },
+			ControlValue(controls::AwbModeAuto));
 		ctrls[&controls::ColourTemperature] = ControlInfo(1500, 12000, 5000);
 	}
 	if (qtiAwb_ || lgAwb_) {
@@ -838,7 +838,7 @@ int QcomCameraData::refreshSensorInfo(bool updateControls)
 		return ret;
 
 	statsInputSize_ = info.outputSize;
-	activeAreaSize_ = info.activeAreaSize;
+	activeAreaSize_ = info.activeArea.size();
 	analogCrop_ = info.analogCrop;
 	if (updateControls)
 		properties_.set(properties::ScalerCropMaximum, analogCrop_);
@@ -855,8 +855,8 @@ int QcomCameraData::refreshSensorInfo(bool updateControls)
 	const int64_t minDuration = frameDurationUs(minFrameLines_);
 	const int64_t maxDuration = frameDurationUs(maxFrameLines_);
 	const int64_t defaultDuration = std::clamp<int64_t>(16667, minDuration, maxDuration);
-	frameDurationInfo_ = ControlInfo(minDuration, maxDuration,
-					 Span<const int64_t, 2>{ { defaultDuration, defaultDuration } });
+	const std::array<int64_t, 2> defaultDurations{ defaultDuration, defaultDuration };
+	frameDurationInfo_ = ControlInfo(minDuration, maxDuration, std::span{ defaultDurations });
 	setFrameDurationLimits(std::array<int64_t, 2>{ 0, 0 });
 	gainMin_ = gainFromCode(profile_, controls.at(V4L2_CID_ANALOGUE_GAIN)
 						 .min().get<int32_t>());
@@ -1126,7 +1126,7 @@ int QcomCameraData::setFormats(bool updateControls)
 
 std::unique_ptr<CameraConfiguration>
 QcomPipelineHandler::generateConfiguration(Camera *camera,
-					   Span<const StreamRole> roles)
+					   std::span<const StreamRole> roles)
 {
 	if (isTofCamera(camera))
 		return tofCameraData(camera)->generateConfiguration(roles);
@@ -1519,7 +1519,7 @@ int QcomPipelineHandler::start(Camera *camera, const ControlList *controls)
 	data->autoExposure_ = true;
 	data->autoGain_ = true;
 	data->aeEvStep_ = 0;
-	data->flickerMode_ = controls::FlickerOff;
+	data->flickerMode_ = controls::AeFlickerModeOff;
 	data->flickerPeriod_ = 0;
 	data->flickerDetected_ = 0;
 	data->flickerDetector_.reset();
@@ -1528,7 +1528,7 @@ int QcomPipelineHandler::start(Camera *camera, const ControlList *controls)
 	data->lockedEvStep_ = 0;
 	data->aeSettled_ = false;
 	data->awbEnabled_ = true;
-	data->awbMode_ = controls::AwbAuto;
+	data->awbMode_ = controls::AwbModeAuto;
 	data->faceDetectMode_ = controls::draft::FaceDetectModeOff;
 	data->faceRect_.reset();
 	data->lgFaces_.clear();

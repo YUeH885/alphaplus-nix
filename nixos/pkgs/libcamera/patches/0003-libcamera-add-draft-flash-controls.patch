@@ -27,13 +27,13 @@ index 03309ee..878c267 100644
 +      description: |
 +        Control to select flash mode. Currently identical to ANDROID_FLASH_MODE.
 +      enum:
-+        - name: FlashModeOff
++        - name: "Off"
 +          value: 0
 +          description: Flash will not fire.
-+        - name: FlashModeSingle
++        - name: Single
 +          value: 1
 +          description: Flash will fire for a single still capture.
-+        - name: FlashModeTorch
++        - name: Torch
 +          value: 2
 +          description: Flash will constantly emit light (torch mode).
 +
@@ -43,19 +43,19 @@ index 03309ee..878c267 100644
 +      description: |
 +        Control to report current flash state. Currently identical to ANDROID_FLASH_STATE.
 +      enum:
-+        - name: FlashStateUnavailable
++        - name: Unavailable
 +          value: 0
 +          description: Flash is not available on this camera.
-+        - name: FlashStateCharging
++        - name: Charging
 +          value: 1
 +          description: Flash is charging and not ready.
-+        - name: FlashStateReady
++        - name: Ready
 +          value: 2
 +          description: Flash is ready to fire.
-+        - name: FlashStateFlashFired
++        - name: FlashFired
 +          value: 3
 +          description: Flash has fired for this capture.
-+        - name: FlashStatePartial
++        - name: Partial
 +          value: 4
 +          description: Flash fired at lower power.
 +
@@ -66,10 +66,10 @@ index 03309ee..878c267 100644
 +        Control to select optical image stabilization mode. Currently identical to
 +        ANDROID_LENS_OPTICAL_STABILIZATION_MODE.
 +      enum:
-+        - name: OpticalImageStabilizationModeOff
++        - name: "Off"
 +          value: 0
 +          description: Optical image stabilization will not be active.
-+        - name: OpticalImageStabilizationModeOn
++        - name: "On"
 +          value: 1
 +          description: Optical image stabilization will be active.
 +

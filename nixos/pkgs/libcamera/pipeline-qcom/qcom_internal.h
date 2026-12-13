@@ -26,6 +26,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <unistd.h>
 #include <utility>
@@ -463,7 +464,7 @@ uint64_t monotonicNs();
 int64_t boottimeOffsetNs();
 Size selectPixInputSize(const SensorProfile &profile, const std::string &sensorModel,
 			const Size &requested);
-Size closestSize(Span<const Size> sizes, const Size &requested);
+Size closestSize(std::span<const Size> sizes, const Size &requested);
 bool isRawPixelFormat(PixelFormat format);
 
 template<std::size_t Size>
@@ -617,7 +618,7 @@ public:
 		double cct = 4250.0;
 		bool awbEnabled = true;
 		bool awbLocked = false;
-		int32_t awbMode = controls::AwbAuto;
+		int32_t awbMode = controls::AwbModeAuto;
 		std::array<float, 9> ccm = {
 			214.0f / 128, -93.0f / 128, 7.0f / 128,
 			-38.0f / 128, 170.0f / 128, -5.0f / 128,
@@ -663,7 +664,7 @@ public:
 	double gainMax_ = 1.0;
 
 	/* AE state. */
-	int32_t flickerMode_ = controls::FlickerOff;
+	int32_t flickerMode_ = controls::AeFlickerModeOff;
 	int32_t flickerPeriod_ = 0;
 	int32_t flickerDetected_ = 0;
 	FlickerDetector flickerDetector_;
@@ -724,7 +725,7 @@ public:
 	/* AWB state. */
 	bool awbEnabled_ = true;
 	bool awbLocked_ = false;
-	int32_t awbMode_ = controls::AwbAuto;
+	int32_t awbMode_ = controls::AwbModeAuto;
 	double awbGainR_ = 1.0;
 	double awbGainB_ = 1.0;
 	double awbGainG_ = 1.0;
@@ -867,7 +868,7 @@ private:
 	bool trackAfGravity();
 	double focusScore() const;
 	std::pair<double, double> quantizedExposureForFlicker(double exposure, double gain) const;
-	void setFrameDurationLimits(Span<const int64_t, 2> limits);
+	void setFrameDurationLimits(std::span<const int64_t, 2> limits);
 	int64_t frameDurationUs(int32_t lines) const;
 	void updateMetadata(Request *request, uint32_t sequence);
 	uint64_t lensReadyTimestamp() const;
@@ -906,7 +907,7 @@ public:
 	}
 
 	std::unique_ptr<CameraConfiguration>
-	generateConfiguration(Camera *camera, Span<const StreamRole> roles) override;
+	generateConfiguration(Camera *camera, std::span<const StreamRole> roles) override;
 	int configure(Camera *camera, CameraConfiguration *config) override;
 	int exportFrameBuffers(Camera *camera, Stream *stream,
 			       std::vector<std::unique_ptr<FrameBuffer>> *buffers) override;

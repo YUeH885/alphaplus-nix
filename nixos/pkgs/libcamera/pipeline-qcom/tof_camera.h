@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -148,7 +149,7 @@ public:
 		} };
 
 		/* Populate static camera properties from sensor V4L2 controls. */
-		int32_t location = properties::CameraLocationFront;
+		int32_t location = properties::LocationFront;
 		int32_t rotation = 270;
 		const ControlInfoMap &sensorCtrls = sensor_->controls();
 		if (sensorCtrls.count(V4L2_CID_CAMERA_ORIENTATION)) {
@@ -157,13 +158,13 @@ public:
 			if (vals.contains(V4L2_CID_CAMERA_ORIENTATION)) {
 				switch (vals.get(V4L2_CID_CAMERA_ORIENTATION).get<int32_t>()) {
 				case V4L2_CAMERA_ORIENTATION_FRONT:
-					location = properties::CameraLocationFront;
+					location = properties::LocationFront;
 					break;
 				case V4L2_CAMERA_ORIENTATION_BACK:
-					location = properties::CameraLocationBack;
+					location = properties::LocationBack;
 					break;
 				default:
-					location = properties::CameraLocationExternal;
+					location = properties::LocationExternal;
 					break;
 				}
 			}
@@ -178,7 +179,7 @@ public:
 		properties_.set(properties::Location, location);
 		properties_.set(properties::Rotation, rotation);
 		properties_.set(properties::Model, "irs2381c");
-		properties_.set(properties::PixelArraySize, kDepthSize);
+		properties_.set(properties::PixelArrayArea, Rectangle(kDepthSize));
 		properties_.set(properties::PixelArrayActiveAreas, { Rectangle(kDepthSize) });
 
 		/* Cache VFE Lite RDI raw format geometry for 9-phase and 5-phase modes. */
@@ -227,7 +228,7 @@ public:
 	}
 
 	std::unique_ptr<CameraConfiguration>
-	generateConfiguration(Span<const StreamRole> roles)
+	generateConfiguration(std::span<const StreamRole> roles)
 	{
 		auto config = std::make_unique<TofCameraConfiguration>(this);
 		if (roles.empty())
@@ -1016,7 +1017,7 @@ private:
 							 : FrameMetadata::FrameSuccess;
 			meta.sequence = rawBuffer->metadata().sequence;
 			meta.timestamp = rawBuffer->metadata().timestamp;
-			Span<const FrameBuffer::Plane> planes = procBuf->planes();
+			std::span<const FrameBuffer::Plane> planes = procBuf->planes();
 			for (const auto [i, p] : utils::enumerate(planes))
 				meta.planes()[i].bytesused = p.length;
 		}
