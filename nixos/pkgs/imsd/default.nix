@@ -1,6 +1,7 @@
 { lib
 , stdenv
 , buildPackages
+, coreutils
 , fetchgit
 , pkg-config
 , makeWrapper
@@ -10,6 +11,8 @@
 , modemmanager
 , libqmi
 , iproute2
+, pipewire
+, util-linux
 }:
 
 stdenv.mkDerivation {
@@ -28,6 +31,7 @@ stdenv.mkDerivation {
     ./patches/ims-pani-uses-serving-duplex.patch
     ./patches/aka-honors-challenge-qop.patch
     ./patches/reinvite-handles-sdp-negotiation.patch
+    ./patches/pipewire-media-drops-privileges-with-setpriv.patch
   ];
 
   nativeBuildInputs = [ pkg-config makeWrapper ];
@@ -136,6 +140,7 @@ stdenv.mkDerivation {
       --prefix PATH : "${lib.makeBinPath [ modemmanager libqmi iproute2 ]}" \
       --set-default IMSD_PCSCF "$out/bin/imsd-pcscf"
     wrapProgram "$out/bin/imsd-media" \
+      --prefix PATH : "${lib.makeBinPath [ coreutils pipewire util-linux ]}" \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath [ opencore-amr vo-amrwbenc ]}"
     runHook postInstall
   '';
