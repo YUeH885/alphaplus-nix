@@ -112,11 +112,11 @@ fastboot reboot
 
 ## 排障与回滚
 
-内核控制台、pmsg 与 Oops/Panic 转储由 `ramoops@b0000000`（1 MiB、`ecc-size=16`：`record=128 KiB×4`、`console=256 KiB`、`pmsg=256 KiB`）直接写入 DRAM，无需依赖 UFS 或中断。重启或 panic 时，内核以 `reboot=w` 调用 `qcom_scm` `DEASSERT_PS_HOLD`（`0x02000902`）保持 PM8150 `WARM_RESET` 触发 DRAM 自刷新；随后 LG ABL 将 `0xb0000000..0xb00fffff` 备份至 UFS `pstore` 分区并执行冷重启，U-Boot 启动内核前将前 1 MiB 回搬到 `0xb0000000`，由原生 `systemd-pstore.service` 归档至 `/var/lib/systemd/pstore/`，最后由 `alphaplus-pstore-clear.service` 清零 `pstore` 分区前 1 MiB。
+内核控制台、pmsg 与 kmsg 转储由 `ramoops@b0000000`（1 MiB、`ecc-size=16`、`max-reason=0`：`record=128 KiB×4`、`console=256 KiB`、`pmsg=256 KiB`）直接写入 DRAM，无需依赖 UFS 或中断。系统默认开启 `loglevel=7`、`printk.time=1` 与 `printk.always_kmsg_dump=1`：`console-ramoops-0` 实时记录带时间戳的 `EMERG..INFO` 内核日志，`dmesg-ramoops-*` 在 Oops/Panic 及紧急重启/正常关机重启（`KMSG_DUMP_EMERG` / `KMSG_DUMP_SHUTDOWN`）时都会转储完整内核缓冲。重启或异常复位时，内核以 `reboot=w` 调用 `qcom_scm` `DEASSERT_PS_HOLD`（`0x02000902`）保持 PM8150 `WARM_RESET` 触发 DRAM 自刷新；随后 LG ABL 将 `0xb0000000..0xb00fffff` 备份至 UFS `pstore` 分区并执行冷重启，U-Boot 启动内核前将前 1 MiB 回搬到 `0xb0000000`，由 `systemd-pstore.service` 提取至 `/var/lib/systemd/pstore/`，`alphaplus-pstore-archive.service` 按每次启动归档到 `/var/lib/systemd/pstore/history/`（更新 `latest` 软链并保留最近 20 次），最后由 `alphaplus-pstore-clear.service` 清零 `pstore` 分区前 1 MiB。
 
 ```bash
 ssh root@alphaplus 'journalctl -b -1 -k --no-pager'
-ssh root@alphaplus 'ls -l /var/lib/systemd/pstore/ /sys/fs/pstore/'
+ssh root@alphaplus 'ls -la /var/lib/systemd/pstore/history/ /var/lib/systemd/pstore/latest/'
 ```
 
 - **回滚系统/内核**：重启时在 U-Boot 菜单进入 `Boot Linux from UFS (NixOS)`（`sysboot -p`）选择上一条 generation，或在系统内运行 `nixos-rebuild switch --rollback`。
