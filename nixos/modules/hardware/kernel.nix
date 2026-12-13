@@ -55,6 +55,43 @@
     };
   };
 
+  # Record PMIC PON/PBS reset registers on each boot so intermittent hardware
+  # resets can be attributed even after subsequent clean reboots.
+  systemd.services.alphaplus-pmic-reset-log = {
+    description = "Log PMIC PON and PBS reset status on boot";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "sys-kernel-debug.mount" "local-fs.target" ];
+    unitConfig.ConditionPathIsDirectory = "/sys/kernel/debug/regmap";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = pkgs.writeShellScript "alphaplus-pmic-reset-log" ''
+        set -euo pipefail
+        dd="${pkgs.coreutils}/bin/dd"
+        tr="${pkgs.coreutils}/bin/tr"
+        # Each regmap debugfs entry is 9 bytes ("xxxx: yy\n"); seek directly to
+        # avoid sequentially reading PM8150B's 0x4800..0x4fff FG SRAM window.
+        read_regs() {
+          local file="/sys/kernel/debug/regmap/$1/registers"
+          local base="$2"
+          local cnt="$3"
+          [ -r "$file" ] || return 0
+          "$dd" if="$file" bs=4096 iflag=skip_bytes,count_bytes \
+            skip="$((0x$base * 9))" count="$((cnt * 9))" status=none | "$tr" '\n' ' '
+        }
+
+        for sid in 0-00 0-02 0-04; do
+          echo "$sid PON(08c0): $(read_regs "$sid" 08c0 16)"
+          echo "$sid PBS_PC(7008): $(read_regs "$sid" 7008 8)"
+          echo "$sid PBS_STS(7090): $(read_regs "$sid" 7090 13)"
+        done
+        # PM8150B PBUS logger, ADC_CMN status, and FG/DMA exception status.
+        echo "0-02 BUS/ADC/FG: $(read_regs 0-02 0408 1) $(read_regs 0-02 3908 3) $(read_regs 0-02 41bc 1) $(read_regs 0-02 4355 2)"
+        # PM8150 SDAM3 retains the last three hardware PON/OFF/FAULT records.
+        echo "0-00 PON_HIST(b268): $(read_regs 0-00 b268 24)"
+      '';
+    };
+  };
+
   hardware.deviceTree = {
     enable = true;
     name = "qcom/sm8150-lg-alphaplus.dtb";
