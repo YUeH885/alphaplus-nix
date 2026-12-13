@@ -3,11 +3,11 @@
     "linux-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796651602,
-        "narHash": "sha256-+W3bqQxuK/7d2F75nuThzkfk52TVOSpw5lr62KlrZvk=",
+        "lastModified": 1797132144,
+        "narHash": "sha256-sm21+IvnVG7ZdChUInmZpkZYC4p106GXDd8Na+1LuWw=",
         "owner": "YUeH885",
         "repo": "linux",
-        "rev": "c537890578095067d876a891547fd4fb742d3929",
+        "rev": "99e07c8cea55276cfd721ab37083df1000efc646",
         "type": "github"
       },
       "original": {
@@ -43,11 +43,11 @@
     "uboot-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796630363,
-        "narHash": "sha256-oEtf3VjBMjX97NOcUqRSGHQDIVobIhkmgxnr5CpEdJI=",
+        "lastModified": 1797132046,
+        "narHash": "sha256-nGzUXSLQN+IPZ8pZfACYmSNoKMAiy9bOI6AlURhDivg=",
         "owner": "YUeH885",
         "repo": "u-boot",
-        "rev": "5c24f1d36498c4b97898113d2e9524a7821c3f0c",
+        "rev": "027f3e5753c04a5f90d260f123f388ba786fede6",
         "type": "github"
       },
       "original": {
