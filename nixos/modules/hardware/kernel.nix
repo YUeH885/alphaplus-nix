@@ -7,9 +7,15 @@
     "uinput"
   ];
 
+  # Keep console-ramoops-0 detailed (EMERG..INFO) for sudden warm resets that
+  # never reach panic()/kmsg_dump().
+  boot.consoleLogLevel = 7;
+
   boot.kernelParams = [
     "console=tty0"
     "reboot=w"
+    "printk.time=1"
+    "printk.always_kmsg_dump=1"
   ];
 
   # CONFIG_MAGIC_SYSRQ and CONFIG_COMPAT are disabled in alphaplus-kernel.config;
@@ -33,6 +39,43 @@
     };
   };
 
+  # systemd-pstore overwrites flat ramoops filenames on every boot; move each
+  # boot's extracted files into a per-boot history directory before clearing
+  # the UFS backup partition so a later reboot never erases an earlier reset log.
+  systemd.services.alphaplus-pstore-archive = {
+    description = "Archive per-boot ramoops logs extracted by systemd-pstore";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-pstore.service" "local-fs.target" ];
+    before = [ "alphaplus-pstore-clear.service" ];
+    unitConfig.ConditionPathIsDirectory = "/var/lib/systemd/pstore";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "alphaplus-pstore-archive" ''
+        set -euo pipefail
+        shopt -s nullglob
+        base=/var/lib/systemd/pstore
+        files=("$base"/*-ramoops-*)
+        [ "''${#files[@]}" -gt 0 ] || exit 0
+
+        boot_id="$(${pkgs.coreutils}/bin/cut -c1-8 /proc/sys/kernel/random/boot_id)"
+        stamp="$(${pkgs.coreutils}/bin/date +%Y%m%d-%H%M%S)"
+        dest="$base/history/$stamp-$boot_id"
+
+        ${pkgs.coreutils}/bin/mkdir -p "$dest"
+        ${pkgs.coreutils}/bin/mv -f -- "''${files[@]}" "$dest/"
+        ${pkgs.coreutils}/bin/ln -sfn "history/$stamp-$boot_id" "$base/latest"
+
+        ${pkgs.findutils}/bin/find "$base/history" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' \
+          | ${pkgs.coreutils}/bin/sort -r \
+          | ${pkgs.coreutils}/bin/tail -n +21 \
+          | while IFS= read -r old; do
+              ${pkgs.coreutils}/bin/rm -rf -- "$base/history/$old"
+            done
+      '';
+    };
+  };
+
   # LG ABL copies DRAM 0xb0000000..0xb00fffff to the pstore partition on warm
   # reset and U-Boot restores it before booting Linux; clear the partition
   # once systemd-pstore has archived /sys/fs/pstore so logs are not replayed.
@@ -40,7 +83,11 @@
     description = "Clear archived warm-reset pstore backup partition";
     wantedBy = [ "multi-user.target" ];
     requires = [ "dev-disk-by\\x2dpartlabel-pstore.device" ];
-    after = [ "systemd-pstore.service" "dev-disk-by\\x2dpartlabel-pstore.device" ];
+    after = [
+      "systemd-pstore.service"
+      "alphaplus-pstore-archive.service"
+      "dev-disk-by\\x2dpartlabel-pstore.device"
+    ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
