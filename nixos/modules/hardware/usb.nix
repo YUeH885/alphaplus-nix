@@ -40,7 +40,11 @@ in
       echo 0x01 > bDeviceProtocol
 
       mkdir -p strings/0x409 configs/c.1 functions/ncm.usb0 functions/acm.GS0
+      echo "LG Electronics" > strings/0x409/manufacturer
       echo "AlphaPlus USB Gadget" > strings/0x409/product
+      # Configfs advertises a serial string index whenever gadget strings exist.
+      serial=$(tr -d '\000' < /sys/firmware/devicetree/base/serial-number)
+      printf '%s\n' "$serial" > strings/0x409/serialnumber
       echo 900 > configs/c.1/MaxPower
       ln -s functions/ncm.usb0 configs/c.1/
       ln -s functions/acm.GS0 configs/c.1/
