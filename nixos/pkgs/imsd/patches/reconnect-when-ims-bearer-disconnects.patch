@@ -1,0 +1,68 @@
+diff --git a/packaging/ims-pdn-up.sh b/packaging/ims-pdn-up.sh
+--- a/packaging/ims-pdn-up.sh
++++ b/packaging/ims-pdn-up.sh
+@@ -492,6 +492,6 @@
+ # the idle) or the reader's failure (failed: exit 1, the restart runs
+ # discovery again). The hand-off is written on every run.
+-printf 'DEV=%s\nLOCAL=%s\nPCSCF_DISCOVERED=%s\nPCSCF_DISCOVERY=%s\n' "$IFACE" "$ADDR" "$DISCOVERED" "$DISCOVERY" > /run/imsd.env
+-log "wrote /run/imsd.env: DEV=$IFACE LOCAL=$ADDR PCSCF_DISCOVERED=$DISCOVERED PCSCF_DISCOVERY=$DISCOVERY"
++printf 'DEV=%s\nLOCAL=%s\nPCSCF_DISCOVERED=%s\nPCSCF_DISCOVERY=%s\nIMS_BEARER=%s\n' "$IFACE" "$ADDR" "$DISCOVERED" "$DISCOVERY" "$BEARER" > /run/imsd.env
++log "wrote /run/imsd.env: DEV=$IFACE LOCAL=$ADDR PCSCF_DISCOVERED=$DISCOVERED PCSCF_DISCOVERY=$DISCOVERY IMS_BEARER=$BEARER"
+ 
+ # ---- open the IMS protected ports in the firewall (rung 5b root cause,
+diff --git a/implementations/main.cpp b/implementations/main.cpp
+--- a/implementations/main.cpp
++++ b/implementations/main.cpp
+@@ -3846,6 +3846,19 @@
+ const GDBusInterfaceVTable Vtable = { imsd::bus::Gated<HandleMethodCall, IsRead, ErrAccessDenied, Log>, nullptr, nullptr, {} };
+ const GDBusInterfaceVTable MessagingVtable = { imsd::bus::Gated<HandleMessagingMethod, IsMessagingRead, ErrAccessDenied, Log, imsd::bus::MessagingAction>, nullptr, nullptr, {} };
+ 
++bool ImsBearerConnected(GDBusProxy* bearer) {
++    g_autoptr(GVariant) connected = g_dbus_proxy_get_cached_property(bearer, "Connected");
++    return connected && g_variant_get_boolean(connected);
++}
++
++void OnImsBearerChanged(GDBusProxy* bearer, GVariant*, const gchar* const*, gpointer) {
++    if (ImsBearerConnected(bearer)) return;
++
++    Log("IMS bearer disconnected");
++    FatalExit = true;
++    g_main_loop_quit(MainLoop);
++}
++
+ void OnBusAcquired(GDBusConnection* conn, const gchar*, gpointer) {
+     DbusConn = conn;
+     GError* err = nullptr;
+@@ -3947,6 +3960,32 @@
+     TheEngine = &engine;
+ 
+     MainLoop = g_main_loop_new(nullptr, FALSE);
++    g_autoptr(GDBusProxy) imsBearer = nullptr;
++    if (const char* path = std::getenv("IMS_BEARER"); path && *path && !session) {
++        if (!g_variant_is_object_path(path)) {
++            Log(std::format("invalid IMS bearer path: {}", path));
++            g_main_loop_unref(MainLoop);
++            return 1;
++        }
++        g_autoptr(GError) error = nullptr;
++        imsBearer = g_dbus_proxy_new_for_bus_sync(
++            G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, nullptr,
++            "org.freedesktop.ModemManager1", path, "org.freedesktop.ModemManager1.Bearer",
++            nullptr, &error);
++        if (!imsBearer) {
++            Log(std::format("cannot watch IMS bearer: {}", error ? error->message : "unknown error"));
++            g_main_loop_unref(MainLoop);
++            return 1;
++        }
++        if (!ImsBearerConnected(imsBearer)) {
++            Log("IMS bearer disconnected before startup");
++            g_main_loop_unref(MainLoop);
++            return 1;
++        }
++        g_signal_connect(imsBearer, "g-properties-changed",
++                         G_CALLBACK(OnImsBearerChanged), nullptr);
++    }
++
+     guint owner = g_bus_own_name(
+         session ? G_BUS_TYPE_SESSION : G_BUS_TYPE_SYSTEM, BusName,
+         G_BUS_NAME_OWNER_FLAGS_NONE, OnBusAcquired,

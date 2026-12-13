@@ -107,7 +107,9 @@ in
       StateDirectory = "imsd";
       StateDirectoryMode = "0700";
       Restart = "on-failure";
-      RestartSec = 120;
+      RestartSec = 5;
+      RestartSteps = 5;
+      RestartMaxDelaySec = 120;
       KillMode = "mixed";
       TimeoutStopSec = 10;
     };
