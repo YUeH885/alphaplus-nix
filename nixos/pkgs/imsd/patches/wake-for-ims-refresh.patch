@@ -1,0 +1,115 @@
+--- a/implementations/main.cpp
++++ b/implementations/main.cpp
+@@ -44,6 +44,7 @@
+ #include <signal.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
++#include <sys/timerfd.h>
+ #include <sys/wait.h>
+ #include <time.h>
+ #include <unistd.h>
+@@ -1647,6 +1648,11 @@
+         }
+         try { server_.Open(local_); }
+         catch (...) { Log("server ports unavailable; remote hangup/incoming not seen"); }
++        if (!devMode_) {
++            refreshAlarm_ = timerfd_create(CLOCK_BOOTTIME_ALARM, TFD_CLOEXEC);
++            if (refreshAlarm_ < 0)
++                Log(std::format("cannot create registration wake alarm: {}", std::strerror(errno)));
++        }
+         OnRegistered();
+ 
+         while (!quit_.load()) {
+@@ -1689,6 +1695,7 @@
+             if (auto msg = sip_.RecvMsg(0.3)) OnFlowMessage(*msg);
+         }
+         // shutdown: release an active call, keep the SA/registration for resume
++        if (refreshAlarm_ >= 0) { close(refreshAlarm_); refreshAlarm_ = -1; }
+         if (call_) { Execute(call_->OnHangup()); MaybeDropCall(); }
+         sip_.Close();
+         Log("engine stopped (SA left up for resume)");
+@@ -1857,7 +1864,8 @@
+     std::function<void(const std::string&)> callReply_;
+ 
+     // timers
+-    double lastRefresh_ = 0;
++    int refreshAlarm_ = -1;
++    double refreshAt_ = 0;
+     double lastKa_ = 0;
+     std::atomic<bool> quit_{false};
+     bool devMode_ = false;
+@@ -2661,14 +2669,30 @@
+     }
+ 
+     // ---- keepalive refresh (only while idle) ------------------------------
+-    void MaybeRefresh() {
+-        if (call_ || reg_.callid.empty()) return;
+-        if (!sip_.Alive()) return;   // MaybeReconnect owns dead-flow recovery
++    void ScheduleRefresh() {
+         long exp = reg_.expiry ? reg_.expiry : 3600;
+         double interval;
+-        if (const char* o = std::getenv("REFRESH_INTERVAL")) interval = std::atof(o);
++        if (const char* o = std::getenv("REFRESH_INTERVAL")) interval = std::max(1.0, std::atof(o));
+         else interval = std::max(120.0, std::min(exp * 0.5, 1800.0));
+-        if (Mono() - lastRefresh_ < interval) return;
++        // The registrar's lease runs through suspend. The alarm only wakes
++        // the AP, so the SIP loop can still defer the refresh during a call.
++        refreshAt_ = Boot() + interval;
++        if (refreshAlarm_ < 0) return;
++        double sec = std::floor(refreshAt_);
++        long nsec = static_cast<long>((refreshAt_ - sec) * 1e9);
++        if (nsec < 0) nsec = 0;
++        if (nsec >= 1000000000L) { sec += 1.0; nsec = 0; }
++        itimerspec alarm{};
++        alarm.it_value.tv_sec = static_cast<time_t>(sec);
++        alarm.it_value.tv_nsec = nsec;
++        if (timerfd_settime(refreshAlarm_, TFD_TIMER_ABSTIME, &alarm, nullptr) < 0)
++            Log(std::format("cannot arm registration wake alarm: {}", std::strerror(errno)));
++    }
++
++    void MaybeRefresh() {
++        if (call_ || reg_.callid.empty()) return;
++        if (!sip_.Alive()) return;   // MaybeReconnect owns dead-flow recovery
++        if (Boot() < refreshAt_) return;
+         try {
+             RefreshPani();
+             auto [msg, used] = Reregister(reg_.callid, reg_.ftag, reg_.cseq + 1);
+@@ -2695,8 +2719,6 @@
+             Log(std::format("keepalive re-REGISTER failed: {}", e.what()));
+             CloseFlowAfterWait();
+         }
+-        lastRefresh_ = Mono();
+-        lastKa_ = Mono();
+     }
+ 
+     // The protected client flow can die under us while the SA and the
+@@ -2986,7 +3008,8 @@
+         bool was = registered_;
+         registered_ = true;
+         EmitStatus(!was);
+-        lastRefresh_ = Mono(); lastKa_ = Mono();
++        ScheduleRefresh();
++        lastKa_ = Mono();
+         // a refresh or a reconnect opens no subscription dialog while imsd
+         // holds one for the registration or has a retry scheduled; a fresh
+         // registration (or a start) has none yet, and a fresh attempt drops
+@@ -3050,7 +3073,7 @@
+             ScheduleResubscribe(0);
+         }
+         if (call_ || !registered_ || !sip_.Alive()) return;
+-        if (!subCallid_.empty() && !subPending_ && subRenewAt_ > 0 && Mono() >= subRenewAt_) {
++        if (!subCallid_.empty() && !subPending_ && subRenewAt_ > 0 && Boot() >= subRenewAt_) {
+             // the granted lifetime is running out: a new dialog (the S-CSCF
+             // closes the previous one — KPN with noresource), on the same
+             // registration
+@@ -3068,8 +3091,8 @@
+     // end, or halfway through a shorter grant.
+     void ArmSubscriptionRenewal(long expires) {
+         double ahead = expires > 1200 ? expires - 600.0 : expires / 2.0;
+-        subRenewAt_ = Mono() + std::max(ahead, 30.0);
+-        Log(std::format("reg-event: subscription granted {} s; renewed in {:.0f} s", expires, subRenewAt_ - Mono()));
++        subRenewAt_ = Boot() + std::max(ahead, 30.0);
++        Log(std::format("reg-event: subscription granted {} s; renewed in {:.0f} s", expires, subRenewAt_ - Boot()));
+     }
+ 
+     // The network's view of our binding (RFC 3680 reginfo), read from any

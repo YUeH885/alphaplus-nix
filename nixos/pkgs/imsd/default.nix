@@ -33,6 +33,7 @@ stdenv.mkDerivation {
     ./patches/reinvite-handles-sdp-negotiation.patch
     ./patches/pipewire-media-drops-privileges-with-setpriv.patch
     ./patches/reconnect-when-ims-bearer-disconnects.patch
+    ./patches/wake-for-ims-refresh.patch
   ];
 
   nativeBuildInputs = [ pkg-config makeWrapper ];
