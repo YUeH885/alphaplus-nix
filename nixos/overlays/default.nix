@@ -38,6 +38,7 @@ final: prev: {
       ./patches/modemmanager/allow-qrtr-without-data-port.patch
       ./patches/modemmanager/distinguish-sim-failure-from-absence.patch
       ./patches/modemmanager/fix-netlink-transaction-uaf.patch
+      ./patches/modemmanager/include-multiplexed-in-active-bearer-limit.patch
       ./patches/modemmanager/preserve-ipa-mtu.patch
       ./patches/modemmanager/subscribe-before-loc-query.patch
     ];

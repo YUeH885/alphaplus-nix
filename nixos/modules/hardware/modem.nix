@@ -81,6 +81,11 @@ in
   systemd.services.ModemManager = {
     wantedBy = [ "multi-user.target" ];
     after = [ "rmtfs.service" "alphaplus-remoteproc-boot.service" "alphaplus-vss-init.service" ];
+    # The integrated modem keeps the IMS bearer up while the AP sleeps.
+    serviceConfig.ExecStart = [
+      ""
+      "${config.networking.modemmanager.package}/sbin/ModemManager --test-quick-suspend-resume"
+    ];
   };
 
   services.dbus.packages = [ imsd ];

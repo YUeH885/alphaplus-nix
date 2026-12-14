@@ -1,0 +1,30 @@
+--- a/src/mm-iface-modem.c
++++ b/src/mm-iface-modem.c
+@@ -6770,13 +6770,21 @@
+         return FALSE;
+     }
+ 
+-    if (flags & MM_IFACE_MODEM_COUNT_BEARERS_FLAG_MULTIPLEXED)
+-        max = mm_bearer_list_get_max_active_multiplexed (list);
+-    else
+-        max = mm_bearer_list_get_max_active (list);
+-
+     mm_bearer_list_foreach (list, (MMBearerListForeachFunc)bearer_count, &ctx);
+-    g_assert (max >= ctx.count);
++
++    if (flags & MM_IFACE_MODEM_COUNT_BEARERS_FLAG_MULTIPLEXED) {
++        max = mm_bearer_list_get_max_active_multiplexed (list);
++        g_assert (max >= ctx.count);
++    } else if (flags & (MM_IFACE_MODEM_COUNT_BEARERS_FLAG_CONNECTED |
++                        MM_IFACE_MODEM_COUNT_BEARERS_FLAG_ACTIVE)) {
++        /* Active/connected bearer counts include multiplexed bearers, including
++         * IPA setups where max_active is 0 and only multiplexed bearers exist. */
++        max = mm_bearer_list_get_max_active (list) +
++              mm_bearer_list_get_max_active_multiplexed (list);
++        g_assert (max >= ctx.count);
++    } else {
++        max = mm_bearer_list_get_max_active (list);
++    }
+ 
+     if (out_max)
+         *out_max = max;
