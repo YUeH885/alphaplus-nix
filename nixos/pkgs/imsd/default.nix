@@ -34,6 +34,7 @@ stdenv.mkDerivation {
     ./patches/pipewire-media-drops-privileges-with-setpriv.patch
     ./patches/reconnect-when-ims-bearer-disconnects.patch
     ./patches/wake-for-ims-refresh.patch
+    ./patches/refresh-reg-event-in-dialog.patch
   ];
 
   nativeBuildInputs = [ pkg-config makeWrapper ];

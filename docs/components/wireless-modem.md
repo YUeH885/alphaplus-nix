@@ -25,6 +25,6 @@
 
 - LTE 通话由 `imsd` 通过 ModemManager 请求独立的 `ims` 承载。基带缺少 IPv6 IMS 配置时，`imsd` 创建一条启用 P-CSCF PCO 请求的配置，再读取运营商返回的地址。IMS 注册使用 USIM AKA 和内核 XFRM/ESP（已适配无 `qop` AKA 鉴权、AUTS 重同步、基于服务小区的 FDD/TDD `P-Access-Network-Info` 以及接听后的 delayed-offer `re-INVITE`/`ACK` 媒体重协商）。`imsd-radio-gate.service` 监听 ModemManager 的 modem 状态：射频启用（含 `locked`）时启动 `imsd.service`，状态变为 `disabled`（关闭 WWAN）时停止，`imsd` 随 `ModemManager.service` 重启而重启；Plasma Dialer 随桌面会话常驻 `imsd-dialerd` 以接听来电并呼叫。
 - 进入 `s2idle` 时，ModemManager 使用快速挂起模式保留 IMS 承载；活跃承载统计同时计入复用承载上限以适配仅支持复用的 IPA 数据通路。IPA 中断与电量维护中断同时到达时，系统保持唤醒以处理下行数据。
-- `imsd` 按注册有效期安排续注册，用 `CLOCK_BOOTTIME_ALARM` 设置一次性唤醒（有效期为 3600 秒时默认在 1800 秒后续注册），并将 `reg-event` 订阅续期计时切换至 `CLOCK_BOOTTIME`。RTC 唤醒会结束本轮挂起，通话期间的续注册延后到通话结束。
+- `imsd` 按注册有效期安排续注册，用 `CLOCK_BOOTTIME_ALARM` 设置一次性唤醒（有效期为 3600 秒时默认在 1800 秒后续注册），并将 `reg-event` 订阅续期计时切换至 `CLOCK_BOOTTIME`；`reg-event` 续期采用同 dialog 内 `SUBSCRIBE` 刷新（`481` 时回退新建），并在接近下一次续注册唤醒前过期时随续注册周期对齐刷新，避免旧订阅超时 `NOTIFY` 触发额外唤醒。RTC 唤醒会结束本轮挂起，通话期间的续注册延后到通话结束。
 - 基带直接处理的通话仍可通过 ModemManager Voice 接口控制，音频使用 QDSP6 的 `VoiceMMode1`。详见 [音频与触觉](audio-haptics.md)。
 - 短信默认通过 `imsd` 的 SMS over IP 收发（[modem.nix](../../nixos/modules/hardware/modem.nix) 中设置 `SMS_OVER_IMS=1`，由 SIM 卡 `EF_SMSP` 读取短信中心地址）。桌面端采用 `spacebar-alphaplus`（[add-imsd-messaging-backend.patch](../../nixos/overlays/patches/spacebar/add-imsd-messaging-backend.patch)），在 `spacebar-daemon` 中通过 `net.catcrafts.IMS1.Messaging` 导入暂存短信、接收实时来信信号、提交发送并跟踪 `sent` / `failed` 状态；未启用 SMS over IP 时仍保留原有 ModemManager 通路。

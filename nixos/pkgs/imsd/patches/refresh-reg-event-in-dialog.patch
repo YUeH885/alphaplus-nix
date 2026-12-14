@@ -1,0 +1,392 @@
+diff --git a/implementations/main.cpp b/implementations/main.cpp
+index 3a50491..c4b8f6e 100644
+--- a/implementations/main.cpp
++++ b/implementations/main.cpp
+@@ -1838,11 +1838,15 @@ private:
+     bool registered_ = false;
+     SipFlow sip_;
+     ServerPorts server_;
+-    std::string subCallid_;   // live reg-event subscription dialog (empty: none)
++    imsd::msg::Dialog subDialog_;  // live reg-event subscription dialog (callid empty: none)
++    int subCseq_ = 0;              // last SUBSCRIBE CSeq sent on subDialog_
++    bool subRouteSet_ = false;     // Record-Route locked once learned from 2xx or NOTIFY
+     bool subPending_ = false;      // SUBSCRIBE sent, no final yet
+     double subSentAt_ = 0;
+     double subRetryAt_ = 0;        // a failed/ended subscription is renewed at this time (0: none due)
+-    double subRenewAt_ = 0;        // the live subscription is subscribed anew at this time, ahead of its granted expiry (0: none)
++    double subRenewAt_ = 0;        // the live subscription is refreshed at this time, ahead of its granted expiry (0: none)
++    double subExpiresAt_ = 0;      // granted subscription expiry on Boot() clock (0: unknown)
++    double subGrantedAt_ = 0;      // Boot() time of the latest grant
+     double subRetryDelay_ = 60;    // 60 s doubling to 10 min between failed SUBSCRIBEs
+     int portPs_ = 0;          // P-CSCF protected server port (reconnect target)
+     imsd::engine::RegRecovery recovery_;   // what to do when the registration stops working
+@@ -2880,7 +2884,7 @@ private:
+         // until a fresh registration replaces the old one; an attempt that
+         // fails before the SA setup leaves the old registration and that
+         // retry standing
+-        subCallid_.clear(); subPending_ = false; subRenewAt_ = 0;
++        ClearSubscription();
+         // a registration resumed on an older address (a pre-0.3.10 temporary
+         // one) moves to the PDN's own address here, server ports included;
+         // an attempt that fails before the SA setup leaves that registration
+@@ -3018,7 +3022,44 @@ private:
+         // not a registration's to bring forward — nor to start its backoff
+         // over: that resets with a subscription that starts afresh here, or
+         // is accepted
+-        if (subCallid_.empty() && !subPending_ && subRetryAt_ == 0) { subRetryDelay_ = 60; SubscribeRegEvent(); }
++        if (subDialog_.callid.empty() && !subPending_ && subRetryAt_ == 0) { subRetryDelay_ = 60; SubscribeRegEvent(); }
++    }
++
++    void ClearSubscription() {
++        subDialog_ = {};
++        subCseq_ = 0;
++        subRouteSet_ = false;
++        subPending_ = false;
++        subRenewAt_ = 0;
++        subExpiresAt_ = 0;
++        subGrantedAt_ = 0;
++    }
++
++    // Record dialog state for the live reg-event subscription from either the
++    // SUBSCRIBE 2xx (fromRequest == false) or an in-dialog NOTIFY (fromRequest
++    // == true), since RFC 6665 allows either to arrive first.
++    void AbsorbSubscriptionDialog(std::string_view msg, bool fromRequest) {
++        if (auto remote = imsd::sip::Header(msg, fromRequest ? "From" : "To"))
++            if (remote->contains("tag=")) subDialog_.dialogTo = std::string(*remote);
++        if (auto ct = imsd::sip::HeaderUri(msg, "Contact"))
++            subDialog_.remoteTarget = std::move(*ct);
++        if (!subRouteSet_) {
++            auto rr = imsd::sip::RouteList(msg, "Record-Route");
++            if (!rr.empty()) {
++                subDialog_.recordRoute.clear();
++                if (fromRequest) {
++                    // DialogRoute() reverses recordRoute for UAC requests, so
++                    // store an inbound request's Record-Route reversed to
++                    // preserve its received order (RFC 3261 12.1.1).
++                    for (std::size_t i = rr.size(); i-- > 0;)
++                        subDialog_.recordRoute.emplace_back(rr[i]);
++                } else {
++                    for (auto v : rr)
++                        subDialog_.recordRoute.emplace_back(v);
++                }
++                subRouteSet_ = true;
++            }
++        }
+     }
+ 
+     // Subscribe to the reg event package (TS 24.229 5.1.1.3): one dialog per
+@@ -3026,28 +3067,68 @@ private:
+     // NOTIFY (logged in DispatchRequest) is the network's own view of our
+     // bindings. Failure is non-fatal — registration is unaffected.
+     void SubscribeRegEvent() {
+-        subRetryAt_ = 0; subRenewAt_ = 0;
+-        subCallid_ = std::format("{}@{}", rng_.Token(16), local_);
+-        std::string sub = imsd::msg::BuildSubscribeReg(ctx_, subCallid_, rng_.Token(8), rng_.Token(16));
++        ClearSubscription();
++        subRetryAt_ = 0;
++        std::string aor(ctx_.aor.empty() ? std::string_view(ctx_.id.impu) : std::string_view(ctx_.aor));
++        subDialog_.ruri = aor;
++        subDialog_.localUri = aor;
++        subDialog_.callid = std::format("{}@{}", rng_.Token(16), local_);
++        subDialog_.itag = rng_.Token(8);
++        subCseq_ = 1;
++        std::string sub = imsd::msg::BuildSubscribeReg(ctx_, subDialog_.callid, subDialog_.itag, rng_.Token(16));
+         if (sip_.Send(sub)) { Log("reg-event SUBSCRIBE sent"); subPending_ = true; subSentAt_ = Mono(); }
+-        else { Log("reg-event SUBSCRIBE send failed"); subCallid_.clear(); ScheduleResubscribe(0); }
++        else { Log("reg-event SUBSCRIBE send failed"); ClearSubscription(); ScheduleResubscribe(0); }
++    }
++
++    // Refresh the live reg-event subscription in-dialog (RFC 6665 4.1.2.2) so
++    // S-CSCFs that allow multiple concurrent dialogs do not wake the AP later
++    // with a timeout NOTIFY for a superseded dialog.
++    void RefreshRegEvent() {
++        if (subDialog_.callid.empty() || !subDialog_.dialogTo) {
++            Log("reg-event: dialog state incomplete; subscribing anew");
++            SubscribeRegEvent();
++            return;
++        }
++        RefreshPani();
++        subRetryAt_ = 0;
++        subRenewAt_ = 0;
++        ++subCseq_;
++        std::string sub = imsd::msg::BuildSubscribeRegRefresh(ctx_, subDialog_, subCseq_, rng_.Token(16));
++        if (sip_.Send(sub)) {
++            Log(std::format("reg-event SUBSCRIBE refresh sent (cseq {})", subCseq_));
++            subPending_ = true;
++            subSentAt_ = Mono();
++        } else {
++            Log("reg-event SUBSCRIBE refresh send failed");
++            ClearSubscription();
++            ScheduleResubscribe(0);
++        }
+     }
+ 
+     // A response on the client flow that belongs to our reg-event
+     // SUBSCRIBE, wherever the flow is read (the run loop, a REGISTER
+     // wait). False when it is not ours.
+     bool OnSubscribeResponse(const std::string& msg, int st) {
+-        if (subCallid_.empty() || imsd::sip::Header(msg, "Call-ID") != subCallid_) return false;
+-        if (!imsd::sip::Header(msg, "CSeq").value_or("").ends_with("SUBSCRIBE")) return false;
++        if (subDialog_.callid.empty() || subCseq_ <= 0) return false;
++        if (!imsd::sip::ResponseOf(msg, subDialog_.callid, std::format("{} SUBSCRIBE", subCseq_))) return false;
++        if (!subPending_) return true;   // retransmission of an already-completed transaction
+         if (st >= 300) {
+             Log(std::format("reg-event SUBSCRIBE refused: {}", imsd::sip::RefusalSummary(msg)));
+             DumpRaw("imsd-subscribe-fail.raw", msg);
+-            subPending_ = false; subCallid_.clear();
+-            ScheduleResubscribe(imsd::sip::RetryAfter(msg).value_or(0));
++            bool wasRefresh = subCseq_ > 1;
++            ClearSubscription();
++            if (st == 481 && wasRefresh) {
++                Log("reg-event: refresh dialog unknown (481); subscribing anew");
++                SubscribeRegEvent();
++            } else {
++                ScheduleResubscribe(imsd::sip::RetryAfter(msg).value_or(0));
++            }
+         } else {
+             Log(std::format("reg-event SUBSCRIBE -> {}", st));
+             if (st >= 200) {
+-                DumpRaw("imsd-subscribe-200.raw", msg); subPending_ = false; subRetryDelay_ = 60;
++                DumpRaw("imsd-subscribe-200.raw", msg);
++                AbsorbSubscriptionDialog(msg, /*fromRequest=*/false);
++                subPending_ = false; subRetryDelay_ = 60;
+                 if (auto e = imsd::sip::GrantedExpires(msg)) ArmSubscriptionRenewal(*e);
+             }
+         }
+@@ -3069,30 +3150,40 @@ private:
+     void MaybeResubscribe() {
+         if (subPending_ && Mono() - subSentAt_ > 32) {   // Timer F: no final at all
+             Log("reg-event SUBSCRIBE unanswered");
+-            subPending_ = false; subCallid_.clear();
++            ClearSubscription();
+             ScheduleResubscribe(0);
+         }
+         if (call_ || !registered_ || !sip_.Alive()) return;
+-        if (!subCallid_.empty() && !subPending_ && subRenewAt_ > 0 && Boot() >= subRenewAt_) {
+-            // the granted lifetime is running out: a new dialog (the S-CSCF
+-            // closes the previous one — KPN with noresource), on the same
+-            // registration
+-            Log("reg-event: the subscription nears its expiry; subscribing anew");
+-            subCallid_.clear(); subRenewAt_ = 0;
+-            SubscribeRegEvent();
+-            return;
++        if (!subDialog_.callid.empty() && !subPending_ && subRenewAt_ > 0) {
++            const double now = Boot();
++            const double lifetime = subExpiresAt_ - subGrantedAt_;
++            const bool due = now >= subRenewAt_;
++            // Piggyback onto an already-awake cycle (e.g. a re-REGISTER alarm)
++            // when the subscription is past half its lifetime and would expire
++            // before the next re-REGISTER wake alarm.
++            const bool piggyback = lifetime > 0 && now >= subGrantedAt_ + lifetime * 0.5 &&
++                                   refreshAt_ > 0 && subExpiresAt_ > 0 && subExpiresAt_ <= refreshAt_ + 60.0;
++            if (due || piggyback) {
++                Log(due ? "reg-event: the subscription nears its expiry; refreshing in-dialog"
++                        : "reg-event: aligning subscription refresh with registration cycle");
++                RefreshRegEvent();
++                return;
++            }
+         }
+         if (subRetryAt_ == 0 || Mono() < subRetryAt_) return;
+         SubscribeRegEvent();
+     }
+ 
+     // The network granted the subscription `expires` seconds (a SUBSCRIBE
+-    // 2xx, a NOTIFY's Subscription-State): subscribe anew 10 min before the
++    // 2xx, a NOTIFY's Subscription-State): refresh in-dialog 10 min before the
+     // end, or halfway through a shorter grant.
+     void ArmSubscriptionRenewal(long expires) {
++        double now = Boot();
+         double ahead = expires > 1200 ? expires - 600.0 : expires / 2.0;
+-        subRenewAt_ = Boot() + std::max(ahead, 30.0);
+-        Log(std::format("reg-event: subscription granted {} s; renewed in {:.0f} s", expires, subRenewAt_ - Boot()));
++        subGrantedAt_ = now;
++        subExpiresAt_ = now + static_cast<double>(expires);
++        subRenewAt_ = now + std::max(ahead, 30.0);
++        Log(std::format("reg-event: subscription granted {} s; renewed in {:.0f} s", expires, subRenewAt_ - now));
+     }
+ 
+     // The network's view of our binding (RFC 3680 reginfo), read from any
+@@ -3119,7 +3210,8 @@ private:
+             if (call_) closeFlowWhenIdle_ = true;
+             else
+                 sip_.Close();
+-            subCallid_.clear(); subPending_ = false; subRetryAt_ = 0; subRenewAt_ = 0;
++            ClearSubscription();
++            subRetryAt_ = 0;
+             recovery_.OnBindingTerminated(Boot(), c.event, c.retryAfter);
+             KeepHolds();
+             Log(std::format("reg-event: our binding is terminated ({}); {}", c.event, NextStep()));
+@@ -3128,11 +3220,13 @@ private:
+         }
+         auto ss = imsd::sip::Header(msg, "Subscription-State");
+         std::string_view callid = imsd::sip::Header(msg, "Call-ID").value_or("");
+-        bool ours = !subCallid_.empty() && callid == subCallid_;
++        bool ours = !subDialog_.callid.empty() && callid == subDialog_.callid;
++        if (ours && !bindingGone && (!ss || !ss->starts_with("terminated")))
++            AbsorbSubscriptionDialog(msg, /*fromRequest=*/true);
+         if (ss && ss->starts_with("active") && ours)
+             if (auto e = IntAfter(*ss, "expires=")) ArmSubscriptionRenewal(*e);
+         if (ss && ss->starts_with("terminated") && !ours && !bindingGone) {
+-            Log(std::format("reg-event: an earlier subscription ({}) ended ({}); ours ({}) stands", callid, *ss, subCallid_.empty() ? "none" : subCallid_));
++            Log(std::format("reg-event: an earlier subscription ({}) ended ({}); ours ({}) stands", callid, *ss, subDialog_.callid.empty() ? "none" : subDialog_.callid));
+         } else if (ss && ss->starts_with("terminated") && !bindingGone) {
+             // RFC 6665 §4.1.3: renew after deactivated, timeout, giveup and
+             // probation (after its retry-after, on the 60 s retry floor); not after rejected
+@@ -3146,7 +3240,7 @@ private:
+                 std::string_view v = ss->substr(r + 7);
+                 reason = std::string(v.substr(0, v.find_first_of(";, \t\r")));
+             }
+-            subCallid_.clear(); subPending_ = false; subRenewAt_ = 0;
++            ClearSubscription();
+             if (reason == "deactivated" || reason == "timeout" || reason == "giveup" || reason == "probation") {
+                 Log(std::format("reg-event: subscription ended ({}); renewing", *ss));
+                 ScheduleResubscribe(IntAfter(*ss, "retry-after=").value_or(0));
+diff --git a/interfaces/Imsd-Messages.cppm b/interfaces/Imsd-Messages.cppm
+index 1602121..79ac201 100644
+--- a/interfaces/Imsd-Messages.cppm
++++ b/interfaces/Imsd-Messages.cppm
+@@ -442,6 +442,24 @@ export namespace imsd::msg {
+         return std::format("{}\r\n", detail::Join(l));
+     }
+ 
++    // In-dialog refresh SUBSCRIBE for the reg event package (RFC 6665 4.1.2.2,
++    // TS 24.229 5.1.1.3): keeps the same dialog so the S-CSCF extends the
++    // existing subscription instead of letting an earlier one time out.
++    std::string BuildSubscribeRegRefresh(const Context& c, const Dialog& d, int cseq, std::string_view branch) {
++        std::vector<std::string> extra = {
++            std::format("Contact: <sip:{}@{}>", ContactUser(c), imsd::util::HostPort(c.local, c.portUs)),
++            "Event: reg",
++            "Accept: application/reginfo+xml",
++            "Expires: 600000",
++        };
++        if (!c.ppi.empty()) extra.push_back(std::format("P-Preferred-Identity: <{}>", c.ppi));
++        if (!c.panInfo.empty()) extra.push_back(std::format("P-Access-Network-Info: {}", c.panInfo));
++        extra.push_back(std::format("Security-Verify: {}", c.securityServer));
++        extra.push_back("Proxy-Require: sec-agree");
++        extra.push_back("Require: sec-agree");
++        return BuildInDialog(c, d, "SUBSCRIBE", cseq, branch, extra);
++    }
++
+     // ACK for a 2xx final: a new transaction over the dialog route to the
+     // remote target, echoing the dialog To (with the remote tag).
+     std::string BuildAck2xx(const Context& c, const Dialog& d, std::string_view viaBranch, std::string_view toHeader) {
+diff --git a/interfaces/Imsd-Sip.cppm b/interfaces/Imsd-Sip.cppm
+index 04cb2d9..968ca42 100644
+--- a/interfaces/Imsd-Sip.cppm
++++ b/interfaces/Imsd-Sip.cppm
+@@ -221,6 +221,36 @@ export namespace imsd::sip {
+         return out;
+     }
+ 
++    // Comma-separated route entries across every `name:` header, in order
++    // (RFC 3261 7.3.1 allows proxies to combine Record-Route values onto one
++    // line or keep them on separate lines).
++    std::vector<std::string_view> RouteList(std::string_view msg, std::string_view name) {
++        std::vector<std::string_view> out;
++        for (std::string_view line : Headers(msg, name)) {
++            bool quoted = false;
++            int angle = 0;
++            std::size_t start = 0;
++            for (std::size_t i = 0; i <= line.size(); i++) {
++                if (i < line.size()) {
++                    char ch = line[i];
++                    if (quoted) {
++                        if (ch == '\\' && i + 1 < line.size()) { i++; continue; }
++                        if (ch == '"') quoted = false;
++                        continue;
++                    }
++                    if (ch == '"') { quoted = true; continue; }
++                    if (ch == '<') { angle++; continue; }
++                    if (ch == '>' && angle > 0) { angle--; continue; }
++                    if (ch != ',' || angle > 0) continue;
++                }
++                std::string_view item = Trim(line.substr(start, i - start));
++                if (!item.empty()) out.push_back(item);
++                start = i + 1;
++            }
++        }
++        return out;
++    }
++
+     // The 3-digit code of a "SIP/2.0 NNN ..." response start-line; nullopt
+     // for requests / anything else. Only matches at the start of the message.
+     std::optional<int> Status(std::string_view msg) {
+diff --git a/tests/Messages/main.cpp b/tests/Messages/main.cpp
+index c43bb30..1301869 100644
+--- a/tests/Messages/main.cpp
++++ b/tests/Messages/main.cpp
+@@ -658,6 +658,46 @@ int main() {
+         }
+     }
+ 
++    // ---- in-dialog reg-event SUBSCRIBE refresh (RFC 6665 4.1.2.2)
++    {
++        Context c2 = MakeCtx();
++        c2.aor = "sip:+31611111111@ims.mnc001.mcc001.3gppnetwork.org";
++        Dialog d;
++        d.ruri = c2.aor;
++        d.localUri = c2.aor;
++        d.callid = "SUBCALLID@2001:db8::db43";
++        d.itag = "STAG1234";
++        d.dialogTo = "<sip:+31611111111@ims.mnc001.mcc001.3gppnetwork.org>;tag=scscf99";
++        d.remoteTarget = "sip:scscf.ims.mnc001.mcc001.3gppnetwork.org:5060";
++        d.recordRoute = {"<sip:scscf.example;lr>", "<sip:[2001:db8::105]:6000;lr>"};
++
++        std::string ref = BuildSubscribeRegRefresh(c2, d, 2, "REFBRANCH0000000000");
++        Check(ref.starts_with("SUBSCRIBE sip:scscf.ims.mnc001.mcc001.3gppnetwork.org:5060 SIP/2.0\r\n"), "reg-event refresh uses remote target");
++        Check(ref.contains("\r\nRoute: <sip:[2001:db8::105]:6000;lr>, <sip:scscf.example;lr>\r\n"), "reg-event refresh reverses Record-Route into Route");
++        Check(ref.contains("\r\nFrom: <sip:+31611111111@ims.mnc001.mcc001.3gppnetwork.org>;tag=STAG1234\r\n"), "reg-event refresh keeps local dialog From and tag");
++        Check(ref.contains("\r\nTo: <sip:+31611111111@ims.mnc001.mcc001.3gppnetwork.org>;tag=scscf99\r\n"), "reg-event refresh keeps remote To tag");
++        Check(ref.contains("\r\nCall-ID: SUBCALLID@2001:db8::db43\r\n"), "reg-event refresh reuses Call-ID");
++        Check(ref.contains("\r\nCSeq: 2 SUBSCRIBE\r\n"), "reg-event refresh increments CSeq");
++        Check(ref.contains("\r\nContact: <sip:001010123456789@[2001:db8::db43]:45062>\r\n"), "reg-event refresh carries Contact");
++        Check(ref.contains("\r\nEvent: reg\r\n") && ref.contains("\r\nAccept: application/reginfo+xml\r\n") && ref.contains("\r\nExpires: 600000\r\n"), "reg-event refresh carries Event, Accept, and Expires");
++        Check(ref.contains("\r\nSecurity-Verify: ") && ref.contains("\r\nProxy-Require: sec-agree\r\n") && ref.contains("\r\nRequire: sec-agree\r\n"), "reg-event refresh carries sec-agree headers");
++        Check(ref.contains("\r\nP-Preferred-Identity: <tel:+31611111111>\r\n") && ref.contains("\r\nP-Access-Network-Info: 3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010112340ABCDE0\r\n"), "reg-event refresh carries PPI and PANI");
++
++        // Fallback to AOR and registration Route when neither Contact nor Record-Route was learned,
++        // and omit P-Preferred-Identity when ppi is empty.
++        Dialog dFallback = d;
++        dFallback.remoteTarget.reset();
++        dFallback.recordRoute.clear();
++        Context cNoPpi = c2;
++        cNoPpi.ppi.clear();
++        cNoPpi.transport = "UDP";
++        std::string refFb = BuildSubscribeRegRefresh(cNoPpi, dFallback, 3, "REFBRANCH1111111111");
++        Check(refFb.starts_with("SUBSCRIBE sip:+31611111111@ims.mnc001.mcc001.3gppnetwork.org SIP/2.0\r\n"), "reg-event refresh falls back to AOR when no remote Contact");
++        Check(refFb.contains("\r\nRoute: <sip:[2001:db8::105]:6000;lr>\r\n"), "reg-event refresh falls back to registration Route");
++        Check(refFb.contains("\r\nVia: SIP/2.0/UDP [2001:db8::db43]:45062;"), "reg-event refresh Via follows transport=UDP");
++        Check(!refFb.contains("P-Preferred-Identity"), "reg-event refresh omits P-Preferred-Identity when ppi is empty");
++    }
++
+     if (Failures == 0) std::println("Messages: all tests passed");
+     return Failures != 0;   // not the count: `crafter-build test` takes an exit status of 77 for a skipped suite, and an exit status keeps 8 bits
+ }
+diff --git a/tests/Sip/main.cpp b/tests/Sip/main.cpp
+index ae97a53..87fa6da 100644
+--- a/tests/Sip/main.cpp
++++ b/tests/Sip/main.cpp
+@@ -560,6 +560,23 @@ int main() {
+         Check(imsd::sip::Body("OPTIONS sip:x SIP/2.0\r\nCSeq: 1 OPTIONS\r\n").empty(), "Body: none without a terminator");
+     }
+ 
++    // ---- RouteList: Record-Route splitting across separate and comma-joined lines
++    {
++        const std::string rrMsg =
++            "SIP/2.0 200 OK\r\n"
++            "Record-Route: <sip:scscf.example;lr>, <sip:icscf.example;lr;p=1>\r\n"
++            "Record-Route: \"Edge, 1\" <sip:pcscf.example:6000;lr>\r\n"
++            "Content-Length: 0\r\n\r\n";
++        auto routes = imsd::sip::RouteList(rrMsg, "Record-Route");
++        Check(routes.size() == 3 &&
++                  routes[0] == "<sip:scscf.example;lr>" &&
++                  routes[1] == "<sip:icscf.example;lr;p=1>" &&
++                  routes[2] == "\"Edge, 1\" <sip:pcscf.example:6000;lr>",
++              "RouteList splits comma-joined and separate Record-Route lines without breaking quoted commas");
++        Check(imsd::sip::RouteList("SIP/2.0 200 OK\r\nContent-Length: 0\r\n\r\n", "Record-Route").empty(),
++              "RouteList returns empty when absent");
++    }
++
+     if (Failures == 0) std::println("Sip: all tests passed");
+     return Failures != 0;   // not the count: `crafter-build test` takes an exit status of 77 for a skipped suite, and this suite has more checks than that
+ }
