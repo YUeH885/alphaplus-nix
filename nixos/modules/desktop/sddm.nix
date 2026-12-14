@@ -55,8 +55,11 @@ in
 
   users.users.sddm.extraGroups = [ "video" ];
 
+  # Reset the greeter output config on boot/switch so power loss or KWin fallback rewrites cannot
+  # stick across boots (`C+` skips existing regular files in systemd-tmpfiles).
   systemd.tmpfiles.rules = [
     "d /var/lib/sddm/.config 0755 sddm sddm -"
+    "r /var/lib/sddm/.config/kwinoutputconfig.json - - - -"
     "C /var/lib/sddm/.config/kwinoutputconfig.json 0644 sddm sddm - ${greeterConfig}"
     "C /var/lib/sddm/state.conf 0644 sddm sddm - ${greeterState}"
   ];
