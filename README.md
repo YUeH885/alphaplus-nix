@@ -1,6 +1,6 @@
 # alphaplus-nix
 
-LG G8 ThinQ（`LM-G820N`，Qualcomm SM8150 / `alphaplus` 韩版）的 NixOS Flake 与板级适配仓库：基于主线 Linux `7.3.6`、U-Boot `v2026.10` 与 KDE Plasma 6（Wayland）。
+LG G8 ThinQ（`LM-G820N`，Qualcomm SM8150 / `alphaplus` 韩版）的 NixOS Flake 与板级适配仓库：基于主线 Linux `7.4.0-rc7`、U-Boot `v2026.10` 与 KDE Plasma 6（Wayland）。
 
 ## 硬件支持
 
@@ -39,7 +39,7 @@ sudo nixos-rebuild switch --flake github:YUeH885/alphaplus-nix#alphaplus
 所有板级用户态源码与补丁均在 `nixos/` 内。如需修改内核或 U-Boot 源码，可额外检出对应仓库到本地 `source/`（脚本会自动附加 `--override-input`）：
 
 ```bash
-git clone -b alphaplus-7.3.y https://github.com/YUeH885/linux.git source/linux
+git clone -b alphaplus-7.4.y https://github.com/YUeH885/linux.git source/linux
 git clone -b alphaplus-v2026.10 https://github.com/YUeH885/u-boot.git source/u-boot
 ```
 

@@ -11,7 +11,7 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     linux-src = {
-      url = "github:YUeH885/linux/alphaplus-7.3.y";
+      url = "github:YUeH885/linux/alphaplus-7.4.y";
       flake = false;
     };
     uboot-src = {

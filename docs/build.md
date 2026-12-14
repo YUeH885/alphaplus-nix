@@ -6,7 +6,7 @@
 
 | 项目 | 位置 | 说明 |
 | --- | --- | --- |
-| 内核源码 | `flake.lock`（`linux-src`） / `source/linux` | `alphaplus-7.3.y` 分支；存在 `source/linux/.git` 时脚本自动优先覆盖 |
+| 内核源码 | `flake.lock`（`linux-src`） / `source/linux` | `alphaplus-7.4.y` 分支；存在 `source/linux/.git` 时脚本自动优先覆盖 |
 | 内核配置 | [alphaplus-kernel.config](../nixos/pkgs/kernel/alphaplus-kernel.config) | `manualConfig` 构建，内建 UFS、initrd、F2FS、ext4、`PREEMPT_LAZY`、`DMABUF_HEAPS` |
 | U-Boot 源码 | `flake.lock`（`uboot-src`） / `source/u-boot` | `alphaplus-v2026.10` 分支，使用 `lmg820n_defconfig` |
 | 系统与板级包 | [flake.nix](../flake.nix)、[nixos/](../nixos/) | 提供 `alphaplus`（aarch64 原生）与 `alphaplus-cross`（x86_64 混合交叉） |
