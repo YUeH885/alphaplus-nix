@@ -16,20 +16,19 @@
 
 stdenv.mkDerivation {
   pname = "qcom-va-driver";
-  version = "1.1.1-unstable-2026-11-25";
+  version = "1.2.0-unstable-2026-12-11";
 
   src = fetchFromGitHub {
     owner = "radxa-pkg";
     repo = "qcom-va-driver";
-    rev = "ee8622c18e59288f0c042e492f3de7ab1f0a27ef";
-    hash = "sha256-RFtxyomnichk1ifcbc3xd862gDE6YOTZLrSvpOaiQXQ=";
+    rev = "f71edf3e38431fc23644f52c6f9db9772535cbe6";
+    hash = "sha256-jbPdMjonNDDZ498qI8D++48HVm5T2hu13mHllJHuJM8=";
   };
 
   patches = [
     ./vulkan-vpp-32bit-ssbo.patch
     ./decoder-drc.patch
     ./encoder-frame-timestamps.patch
-    ./hevc-main10-encode.patch
   ];
 
   strictDeps = true;

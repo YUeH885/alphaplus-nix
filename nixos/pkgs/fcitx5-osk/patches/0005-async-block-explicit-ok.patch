@@ -1,0 +1,24 @@
+diff --git a/fcitx5-osk/src/app/wayland/input_method.rs b/fcitx5-osk/src/app/wayland/input_method.rs
+index 1111111..2222222 100644
+--- a/fcitx5-osk/src/app/wayland/input_method.rs
++++ b/fcitx5-osk/src/app/wayland/input_method.rs
+@@ -725,6 +725,7 @@ impl WaylandInputMethodV1Client {
+         Ok((client, async move {
+             // we should not use blocking_dispatch here. because layershellev uses blocking_dispatch, if we use blocking_dispatch it will freeze the eventloop of layershellev
+             future::poll_fn(|cx| event_queue.poll_dispatch_pending(cx, &mut server)).await?;
++            Ok(())
+         }))
+     }
+ }
+diff --git a/fcitx5-osk/src/app/wayland/output.rs b/fcitx5-osk/src/app/wayland/output.rs
+index 1111111..2222222 100644
+--- a/fcitx5-osk/src/app/wayland/output.rs
++++ b/fcitx5-osk/src/app/wayland/output.rs
+@@ -766,6 +766,7 @@ fn listen(output_context: &OutputContext) -> Result<impl Future<Output = Result<
+         // we should not use blocking_dispatch here. because layershellev uses blocking_dispatch, if we use blocking_dispatch it will freeze the eventloop of layershellev
+         std::future::poll_fn(|cx| event_queue.poll_dispatch_pending(cx, &mut output_listener))
+             .await?;
++        Ok(())
+     })
+ }
+ 

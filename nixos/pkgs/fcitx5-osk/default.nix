@@ -10,7 +10,7 @@
 }:
 
 let
-  rev = "76a33b65b1c72519788c09cfb9f94c1df0f61949";
+  rev = "4f9db789aa840fa5acf2eae90d1a3621c84d7850";
 
   nerdFont = fetchurl {
     url = "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v3.4.0/patched-fonts/Noto/Serif/NotoSerifNerdFont-Regular.ttf";
@@ -27,18 +27,19 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "fcitx5-osk-alphaplus";
-  version = "0.2.1";
+  version = "0.2.1-unstable-2026-12-05";
 
   src = fetchurl {
     name = "fcitx5-osk-${rev}.tar.gz";
     url = "https://codeload.github.com/fortime/fcitx5-osk/tar.gz/${rev}";
-    sha256 = "8501c5fdc1c3ff7e8197c53437351284bd85335b4f69aacaddf7181157298b91";
+    sha256 = "cd3ba985eb27921afae035cb2fd44d2375022ebfdc27f24a7279ce6d15b7f260";
   };
 
   patches = [
     ./patches/0001-window-lifecycle.patch
     ./patches/0002-candidate-extbutton.patch
     ./patches/0003-overlay-desktop-keyboard.patch
+    ./patches/0005-async-block-explicit-ok.patch
   ];
 
   # Replace layershellev's hardcoded 20 ms timer + unconditional Wayland
@@ -49,7 +50,7 @@ rustPlatform.buildRustPackage {
     patch -p1 -d "$layershellev_dir" < ${./patches/0004-layershellev-event-driven-loop.patch}
   '';
 
-  cargoHash = "sha256-Zx3wPuIrvWbLsMWtCP0efq1rLolVMS94xlKaaFqgJeA=";
+  cargoHash = "sha256-X6uS/bML3wMcZLqJRJBd0TwbO5KCbdhfT/hhCsiGmfI=";
 
   # Build without custom-action-http-api to avoid pulling OpenSSL/reqwest into the OSK closure.
   buildNoDefaultFeatures = true;

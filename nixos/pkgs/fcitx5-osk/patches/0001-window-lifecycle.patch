@@ -1,8 +1,8 @@
 diff --git a/fcitx5-osk/src/state/window.rs b/fcitx5-osk/src/state/window.rs
-index 7631fe1..967b4b2 100644
+index f488cde..e6cecd1 100644
 --- a/fcitx5-osk/src/state/window.rs
 +++ b/fcitx5-osk/src/state/window.rs
-@@ -27,6 +27,7 @@ pub enum CloseOpSource {
+@@ -22,6 +22,7 @@ pub enum CloseOpSource {
      Fcitx5,
      UserAction,
      DbusController,
@@ -10,7 +10,7 @@ index 7631fe1..967b4b2 100644
  }
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-@@ -135,11 +136,15 @@ impl<WM> WindowState<WM>
+@@ -130,11 +131,15 @@ impl<WM> WindowState<WM>
  where
      WM: WindowManager,
  {
@@ -28,7 +28,7 @@ index 7631fe1..967b4b2 100644
          if let InnerWindowState::Init = self.state {
              self.state = InnerWindowState::Opened;
              if Some(Placement::Float) == wm.placement(id) {
-@@ -156,7 +161,7 @@ where
+@@ -151,7 +156,7 @@ where
                      portrait
                  );
              }
@@ -37,7 +37,7 @@ index 7631fe1..967b4b2 100644
          }
          tracing::error!(
              "Window[{}/{}] is in a wrong state: {:?}, can't update to {:?}",
-@@ -164,7 +169,8 @@ where
+@@ -159,7 +164,8 @@ where
              id,
              self.state,
              InnerWindowState::Opened
@@ -47,7 +47,7 @@ index 7631fe1..967b4b2 100644
      }
  
      fn open(
-@@ -597,6 +603,11 @@ where
+@@ -590,6 +596,11 @@ where
          self.unset_to_be_opened(WindowMask::Keyboard);
          let mut task = Task::done(Message::from(ImEvent::SyncImList).into())
              .chain(Task::done(Message::from(ImEvent::SyncCurrentIm).into()));
@@ -59,7 +59,7 @@ index 7631fe1..967b4b2 100644
          if self.keyboard_window_state.id().is_none() {
              let portrait = self.is_portrait();
              task = task.chain(Task::done(WM::Message::from(
-@@ -629,10 +640,7 @@ where
+@@ -622,10 +633,7 @@ where
              // window is not opened, mark it to_be_opened
              self.set_to_be_opened(WindowMask::Keyboard, false);
          } else if self.keyboard_window_state.closing() {
@@ -69,9 +69,9 @@ index 7631fe1..967b4b2 100644
 -            // TODO I have forgotten why this case is needed
 +            self.set_to_be_opened(WindowMask::Keyboard, true);
          } else {
-             // manually increase close_req_token
-             self.keyboard_window_state.inc_close_req_token();
-@@ -641,12 +649,17 @@ where
+             // clear all inflight close requests
+             self.keyboard_window_state.clear_inflight_close_reqs();
+@@ -634,12 +642,17 @@ where
      }
  
      pub fn close_keyboard(&mut self, source: CloseOpSource) -> Task<WM::Message> {
@@ -90,7 +90,7 @@ index 7631fe1..967b4b2 100644
                  let task = self.keyboard_window_state.close(&mut self.wm, source);
                  // If Keyboard is reopening, don't open indicator
                  if ((self.indicator_display() == IndicatorDisplay::Auto
-@@ -739,7 +752,8 @@ where
+@@ -732,7 +745,8 @@ where
      pub fn reopen_keyboard_if_opened(&mut self) -> Option<Task<WM::Message>> {
          if self.keyboard_window_state.id().is_some() {
              self.set_to_be_opened(WindowMask::Keyboard, true);
@@ -100,12 +100,23 @@ index 7631fe1..967b4b2 100644
          } else {
              None
          }
-@@ -910,20 +924,27 @@ where
+@@ -905,19 +919,26 @@ where
                  let mut task = self.wm.opened(id, size);
                  match self.window_type(id) {
                      WindowType::Keyboard => {
 -                        self.keyboard_window_state
 -                            .set_opened(&mut self.wm, portrait);
+-                        match self.indicator_display() {
+-                            IndicatorDisplay::Auto | IndicatorDisplay::AlwaysOff => {
+-                                if self.indicator_window_state.id().is_some() {
+-                                    task = task.chain(self.close_indicator())
+-                                }
+-                            }
+-                            IndicatorDisplay::AlwaysOn => {
+-                                if self.indicator_window_state.id().is_none() {
+-                                    task = task.chain(self.open_indicator())
+-                                }
+-                            }
 +                        if !self
 +                            .keyboard_window_state
 +                            .set_opened(&mut self.wm, portrait)
@@ -122,18 +133,6 @@ index 7631fe1..967b4b2 100644
 +                                    .resize(&mut self.wm, expected_size),
 +                            );
 +                        }
-                         task = task.chain(self.fcitx5_show().map_task());
--                        match self.indicator_display() {
--                            IndicatorDisplay::Auto | IndicatorDisplay::AlwaysOff => {
--                                if self.indicator_window_state.id().is_some() {
--                                    task = task.chain(self.close_indicator())
--                                }
--                            }
--                            IndicatorDisplay::AlwaysOn => {
--                                if self.indicator_window_state.id().is_none() {
--                                    task = task.chain(self.open_indicator())
--                                }
--                            }
 +                        if self.indicator_display() == IndicatorDisplay::AlwaysOn
 +                            && self.indicator_window_state.id().is_none()
 +                        {
@@ -142,7 +141,7 @@ index 7631fe1..967b4b2 100644
                          // The indicator might need to move up after a docked keyboard is opened
                          if let Some(t) = self
 @@ -934,8 +955,12 @@ where
-                         }
+                         );
                      }
                      WindowType::Indicator => {
 -                        self.indicator_window_state
