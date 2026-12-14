@@ -18,7 +18,7 @@ MAINTENANCE_ACTIONS = frozenset({
     "usbin-icl-change", "chg-state-change", "temperature-change", "msoc-delta",
 })
 EXTERNAL_ACTIONS = frozenset({
-    "pm8xxx_rtc_alarm", "dwc3", "dp_hs_phy_irq", "dm_hs_phy_irq", "ss_phy_irq",
+    "pm8xxx_rtc_alarm", "ipa", "dwc3", "dp_hs_phy_irq", "dm_hs_phy_irq", "ss_phy_irq",
 })
 INPUT_EVENT = struct.Struct("llHHi")
 EV_KEY, EV_REL, EV_ABS, EV_SW = 1, 2, 3, 5
@@ -96,7 +96,8 @@ def maintenance_wakeup(before, after, wakeup_irq, summary_action, *, aborted=Fal
     elif not aborted or not any(maintenance(irq) for irq in changed.values()):
         return False
 
-    # pm_wakeup_irq records only the first IRQ; preserve concurrent RTC/USB wakes.
+    # pm_wakeup_irq records only the first IRQ; preserve concurrent RTC/IPA/USB
+    # wakes whose IRQ wakeup state is disarmed or policy-managed outside sleep.
     for number, irq in changed.items():
         if irq.actions & EXTERNAL_ACTIONS:
             return False
