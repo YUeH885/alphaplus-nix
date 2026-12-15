@@ -236,6 +236,10 @@ packages // {
       buildInputs = map (dep: if dep == build.qt6.qtbase then native.qt6.qtbase else dep)
         old.buildInputs;
     });
+    powerdevil = native.kdePackages.powerdevil.override {
+      inherit (cross) pkg-config;
+      mkKdeDerivation = mkKdeDerivationCross;
+    };
   };
   spacebar-alphaplus = native.spacebar-alphaplus.override {
     inherit (cross) pkg-config;

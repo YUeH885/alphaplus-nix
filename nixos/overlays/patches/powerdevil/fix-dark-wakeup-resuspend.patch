@@ -1,0 +1,130 @@
+diff --git a/daemon/actions/bundled/handlebuttonevents.cpp b/daemon/actions/bundled/handlebuttonevents.cpp
+index 8bf62f9..b3e9934 100644
+--- a/daemon/actions/bundled/handlebuttonevents.cpp
++++ b/daemon/actions/bundled/handlebuttonevents.cpp
+@@ -102,9 +102,14 @@ HandleButtonEvents::HandleButtonEvents(QObject *parent)
+             });
+ 
+     m_wakeupCheckTimer.setSingleShot(true);
++    connect(core()->suspendController(), &SuspendController::aboutToSuspend, this, &HandleButtonEvents::cancelDarkWakeupSuspend);
+     connect(core()->suspendController(), &SuspendController::resumeFromSuspend, this, &HandleButtonEvents::onResumeFromSuspend);
++    connect(core(), &Core::resumingFromIdle, this, &HandleButtonEvents::cancelDarkWakeupSuspend);
+     connect(&m_wakeupCheckTimer, &QTimer::timeout, this, &HandleButtonEvents::checkWakeup);
+ 
++    m_darkWakeupSuspendTimer.setSingleShot(true);
++    connect(&m_darkWakeupSuspendTimer, &QTimer::timeout, this, &HandleButtonEvents::onDarkWakeupSuspendTimeout);
++
+     m_delayedDisplayHotunplugTimer.setSingleShot(true);
+     connect(&m_delayedDisplayHotunplugTimer, &QTimer::timeout, this, &HandleButtonEvents::reactToDisplayHotunplug);
+ }
+@@ -127,16 +132,12 @@ void HandleButtonEvents::onProfileUnload()
+ 
+ void HandleButtonEvents::onIdleTimeout(std::chrono::milliseconds timeout)
+ {
+-    if (timeout == s_minIdleTimeWithWakeups) {
+-        qCDebug(POWERDEVIL) << "HandleButtonEvents going back to suspend on timeout";
+-        processAction(m_sleepButtonAction);
+-    }
++    Q_UNUSED(timeout);
+ }
+ 
+ void HandleButtonEvents::onWakeupFromIdle()
+ {
+-    qCDebug(POWERDEVIL) << "HandleButtonEvents cleaning up timer";
+-    unregisterIdleTimeouts();
++    cancelDarkWakeupSuspend();
+ }
+ 
+ void HandleButtonEvents::onLidClosedChanged(bool closed)
+@@ -278,26 +279,33 @@ void HandleButtonEvents::onResumeFromSuspend()
+     if (wakeupType & SuspendController::WakeupSource::Network || wakeupType & SuspendController::WakeupSource::Telephony
+         || wakeupType & SuspendController::WakeupSource::Timer) {
+         qCDebug(POWERDEVIL) << "HandleButtonEvents wakeupType" << wakeupType << "waiting for user input now";
+-        // drop the timeouts of a previous dark wakeup, KIdleTime would reuse the one that already fired
+-        unregisterIdleTimeouts();
+-        // set idle timeout of 30s, if we don't get any activity from user, we shut down
+-        // This is also enough time for consumer of such wakeup events to register a user activity
+-        // and wakeup system fully (DPMS on).
+-        registerIdleTimeout(s_minIdleTimeWithWakeups);
+-        // we register dummy timeout to provide a next onWakeupFromIdle event, which is provided only
+-        // after an actual idle timeout has been reached, if we just have one timer, we will get it only
+-        // after system is idle 30s. Which would mean even if user interacts with system, it would not
+-        // notify action and we would not clear out idle timeout, this though is probably use-case that
+-        // should be integrated in KIdleTime, a way to setup a oneshot idle timeout which cancels on any
+-        // user activity.
+-        registerIdleTimeout(1s);
++        // Use a dedicated QTimer instead of KIdleTime(30s) so dark-wakeup resuspend
++        // neither collides with LowBattery's 30s DimDisplay timeout in KIdleTime's
++        // per-millisecond Wayland poller map nor gets cleared on profile reload.
++        KIdleTime::instance()->catchNextResumeEvent();
++        m_darkWakeupSuspendTimer.start(s_minIdleTimeWithWakeups);
+         return;
+     }
++    cancelDarkWakeupSuspend();
+     // if resume is not from those sources, we do regular lid related checking
+     // don't check wakeup immediately, give the system some time to detect external screens
+     m_wakeupCheckTimer.start(10s);
+ }
+ 
++void HandleButtonEvents::cancelDarkWakeupSuspend()
++{
++    if (m_darkWakeupSuspendTimer.isActive()) {
++        qCDebug(POWERDEVIL) << "HandleButtonEvents cancelling dark-wakeup suspend timer";
++        m_darkWakeupSuspendTimer.stop();
++    }
++}
++
++void HandleButtonEvents::onDarkWakeupSuspendTimeout()
++{
++    qCDebug(POWERDEVIL) << "HandleButtonEvents going back to suspend on timeout";
++    processAction(m_sleepButtonAction);
++}
++
+ void HandleButtonEvents::checkWakeup()
+ {
+     if (!triggersLidAction() || !core()->lidController()->isLidClosed()) {
+diff --git a/daemon/actions/bundled/handlebuttonevents.h b/daemon/actions/bundled/handlebuttonevents.h
+index 5441806..9624bd7 100644
+--- a/daemon/actions/bundled/handlebuttonevents.h
++++ b/daemon/actions/bundled/handlebuttonevents.h
+@@ -50,6 +50,8 @@ private Q_SLOTS:
+ 
+     void checkOutputs();
+     void onResumeFromSuspend();
++    void cancelDarkWakeupSuspend();
++    void onDarkWakeupSuspendTimeout();
+     void checkWakeup();
+     void reactToDisplayHotunplug();
+ 
+@@ -70,6 +72,7 @@ private:
+     std::optional<int> m_oldKeyboardBrightness;
+ 
+     QTimer m_wakeupCheckTimer;
++    QTimer m_darkWakeupSuspendTimer;
+     QTimer m_delayedDisplayHotunplugTimer;
+ };
+ 
+diff --git a/daemon/powerdevilcore.cpp b/daemon/powerdevilcore.cpp
+index 8d3df60..c1cb227 100644
+--- a/daemon/powerdevilcore.cpp
++++ b/daemon/powerdevilcore.cpp
+@@ -948,6 +948,7 @@ void Core::onResumingFromIdle()
+     std::for_each(m_pendingResumeFromIdleActions.cbegin(), m_pendingResumeFromIdleActions.cend(), std::mem_fn(&PowerDevil::Action::onWakeupFromIdle));
+ 
+     m_pendingResumeFromIdleActions.clear();
++    Q_EMIT resumingFromIdle();
+ }
+ 
+ void Core::onNotificationTimeout()
+diff --git a/daemon/powerdevilcore.h b/daemon/powerdevilcore.h
+index 95c8341..158718b 100644
+--- a/daemon/powerdevilcore.h
++++ b/daemon/powerdevilcore.h
+@@ -129,6 +129,7 @@ Q_SIGNALS:
+     void chargeStartThresholdChanged(int threshold);
+     void chargeStopThresholdChanged(int threshold);
+     void supportedActionsChanged();
++    void resumingFromIdle();
+ 
+ private:
+     void loadAllInactiveActions(const QString &previousProfile, const QString &newProfile);

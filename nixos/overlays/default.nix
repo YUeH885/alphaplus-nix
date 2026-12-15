@@ -57,6 +57,13 @@ final: prev: {
       ./patches/plasma-nm/hotspot-band-5ghz.patch
     ];
   });
+  kdePackages = prev.kdePackages // {
+    powerdevil = prev.kdePackages.powerdevil.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [
+        ./patches/powerdevil/fix-dark-wakeup-resuspend.patch
+      ];
+    });
+  };
   spacebar-alphaplus = prev.kdePackages.spacebar.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
       ./patches/spacebar/add-imsd-messaging-backend.patch
