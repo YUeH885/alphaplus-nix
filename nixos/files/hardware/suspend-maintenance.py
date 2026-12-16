@@ -17,9 +17,13 @@ MAINTENANCE_ACTIONS = frozenset({
     "wdog-bark", "wdog-snarl", "bat-temp", "batt-temp-delta", "temp-change",
     "usbin-icl-change", "chg-state-change", "temperature-change", "msoc-delta",
 })
+# IPA shares one IRQ across RX wakeups and ordinary post-resume TX traffic, so
+# concurrent IPA wakeups are tracked via /sys/class/wakeup/*/wakeup_count
+# (which only increments while events_check_enabled is set during suspend).
 EXTERNAL_ACTIONS = frozenset({
-    "pm8xxx_rtc_alarm", "ipa", "dwc3", "dp_hs_phy_irq", "dm_hs_phy_irq", "ss_phy_irq",
+    "pm8xxx_rtc_alarm", "dwc3", "dp_hs_phy_irq", "dm_hs_phy_irq", "ss_phy_irq",
 })
+WAKEUP_SOURCE_DRIVERS = frozenset({"ipa"})
 INPUT_EVENT = struct.Struct("llHHi")
 EV_KEY, EV_REL, EV_ABS, EV_SW = 1, 2, 3, 5
 ABS_MT_TRACKING_ID = 0x39
@@ -71,7 +75,38 @@ def read_wakeup_irq():
         raise
 
 
-def maintenance_wakeup(before, after, wakeup_irq, summary_action, *, aborted=False):
+def read_external_wakeup_counts(wakeup_root=Path("/sys/class/wakeup")):
+    counts = {}
+    try:
+        entries = list(wakeup_root.iterdir())
+    except OSError:
+        return counts
+    for entry in entries:
+        try:
+            if (entry / "device" / "driver").resolve(strict=True).name not in WAKEUP_SOURCE_DRIVERS:
+                continue
+            name = (entry / "name").read_text().strip()
+            counts[name] = int((entry / "wakeup_count").read_text().strip())
+        except (OSError, ValueError):
+            continue
+    return counts
+
+
+def external_wakeup_changed(before_wakeups, after_wakeups):
+    return any(
+        count > before_wakeups.get(name, 0)
+        for name, count in after_wakeups.items()
+    )
+
+
+def maintenance_wakeup(
+    before, after, wakeup_irq, summary_action, *,
+    aborted=False, before_wakeups=None, after_wakeups=None,
+):
+    if (before_wakeups is not None and after_wakeups is not None
+            and external_wakeup_changed(before_wakeups, after_wakeups)):
+        return False
+
     changed = {
         number: irq for number, irq in after.items()
         if number not in before or irq.count != before[number].count
@@ -280,6 +315,7 @@ def main():
             wakeup_count = Path("/sys/power/wakeup_count")
             count = wakeup_count.read_text()
             before = read_irqs()
+            before_wakeups = read_external_wakeup_counts()
             rapid_cycles = 0
             while True:
                 try:
@@ -295,6 +331,7 @@ def main():
                 elapsed = time.clock_gettime(time.CLOCK_BOOTTIME) - started
                 wakeup_irq = read_wakeup_irq()
                 after = read_irqs()
+                after_wakeups = read_external_wakeup_counts()
                 active = inputs.active()
                 aborted = result.returncode != 0
                 if aborted:
@@ -305,7 +342,8 @@ def main():
                         raise subprocess.CalledProcessError(result.returncode, result.args)
 
                 if active or not maintenance_wakeup(
-                    before, after, wakeup_irq, summary_action, aborted=aborted
+                    before, after, wakeup_irq, summary_action,
+                    aborted=aborted, before_wakeups=before_wakeups, after_wakeups=after_wakeups,
                 ):
                     if aborted:
                         print(f"Suspend aborted by wakeup event (IRQ {wakeup_irq})", flush=True)
@@ -328,13 +366,21 @@ def main():
                 # Wait for resumed drivers' wakeup sources before arming the next sleep.
                 count = wakeup_count.read_text()
                 current = read_irqs()
+                current_wakeups = read_external_wakeup_counts()
                 if inputs.active() or not maintenance_wakeup(
-                    before, current, wakeup_irq, summary_action, aborted=aborted
+                    before, current, wakeup_irq, summary_action,
+                    aborted=aborted, before_wakeups=before_wakeups, after_wakeups=current_wakeups,
                 ):
+                    print(
+                        f"Stopping PMIC maintenance loop after {label}: "
+                        "new wakeup event arrived before re-suspend",
+                        flush=True,
+                    )
                     return 0
 
                 print(f"PMIC maintenance on {label}; suspending again", flush=True)
                 before = current
+                before_wakeups = current_wakeups
     finally:
         apply_usb_sleep_policy("restore")
         restore_nfc_sleep(nfc_saved)
