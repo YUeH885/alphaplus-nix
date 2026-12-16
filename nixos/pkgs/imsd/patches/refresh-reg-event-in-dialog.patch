@@ -175,10 +175,10 @@ index 3a50491..c4b8f6e 100644
 +            const double lifetime = subExpiresAt_ - subGrantedAt_;
 +            const bool due = now >= subRenewAt_;
 +            // Piggyback onto an already-awake cycle (e.g. a re-REGISTER alarm)
-+            // when the subscription is past half its lifetime and would expire
-+            // before the next re-REGISTER wake alarm.
-+            const bool piggyback = lifetime > 0 && now >= subGrantedAt_ + lifetime * 0.5 &&
-+                                   refreshAt_ > 0 && subExpiresAt_ > 0 && subExpiresAt_ <= refreshAt_ + 60.0;
++            // when the renewal point falls before the next re-REGISTER alarm;
++            // require 1/3 elapsed so short grants never loop back-to-back.
++            const bool piggyback = lifetime > 0 && now >= subGrantedAt_ + lifetime / 3.0 &&
++                                   refreshAt_ > 0 && subRenewAt_ <= refreshAt_ + 60.0;
 +            if (due || piggyback) {
 +                Log(due ? "reg-event: the subscription nears its expiry; refreshing in-dialog"
 +                        : "reg-event: aligning subscription refresh with registration cycle");
