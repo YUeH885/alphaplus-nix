@@ -13,8 +13,8 @@ let
   hostCompiler = name: lib.getExe' buildPackages.stdenv.cc "${buildPackages.stdenv.cc.targetPrefix}${name}";
 
   kernel = pkgs.linuxKernel.manualConfig {
-    version = "7.4.0-rc7-alphaplus";
-    modDirVersion = "7.4.0-rc7";
+    version = "7.4.0-alphaplus";
+    modDirVersion = "7.4.0";
     src = linux-src;
     configfile = configFile;
     allowImportFromDerivation = true;
