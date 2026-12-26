@@ -175,7 +175,7 @@ inline QString readEnumControlName(snd_ctl_t *ctl, const char *name)
     return ctrl.items.at(ctrl.current);
 }
 
-inline QString resolveAutoMicProfile(snd_ctl_t *ctl)
+inline QString resolveAutoMicProfile(snd_ctl_t *ctl, bool camcorderActive = false)
 {
     if (readEnumControlName(ctl, kCtlAmicMux5) == QLatin1String("ADC2"))
         return QStringLiteral("Headset ECNS");
@@ -186,6 +186,9 @@ inline QString resolveAutoMicProfile(snd_ctl_t *ctl)
     readBoolControl(ctl, kCtlSmaSwitch, &smaOn);
     if (!tfaOn && smaOn)
         return QStringLiteral("Handset ECNS");
+
+    if (camcorderActive)
+        return QStringLiteral("Camcorder NS");
 
     return QStringLiteral("Speaker ECNS");
 }

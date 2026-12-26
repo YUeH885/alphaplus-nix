@@ -1,4 +1,4 @@
-{ lib, stdenv, cmake, ninja, pkg-config, alsa-lib, qt6, qtbaseHost ? null }:
+{ lib, stdenv, cmake, ninja, pkg-config, alsa-lib, pipewire, qt6, qtbaseHost ? null }:
 
 stdenv.mkDerivation {
   pname = "alphaplus-audio-tuning";
@@ -8,7 +8,7 @@ stdenv.mkDerivation {
   dontWrapQtApps = true;
 
   nativeBuildInputs = [ cmake ninja pkg-config ];
-  buildInputs = [ alsa-lib qt6.qtbase qt6.qtdeclarative ];
+  buildInputs = [ alsa-lib pipewire qt6.qtbase qt6.qtdeclarative ];
   cmakeFlags = lib.optional (qtbaseHost != null)
     "-DCMAKE_AUTOMOC_EXECUTABLE=${qtbaseHost}/libexec/moc";
 
