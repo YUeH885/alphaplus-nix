@@ -16,6 +16,7 @@ inline constexpr const char *kCardName = "hw:0";
 inline constexpr const char *kCtlDigitalFilter = "Es9218 Digital Filter";
 inline constexpr const char *kCtlSpeakerProfile = "TFA9872 Profile";
 inline constexpr const char *kCtlMicProfile = "Q6ADM TX Profile";
+inline constexpr const char *kCtlBtMicProfile = "Q6ADM BT TX Profile";
 inline constexpr const char *kCtlAmpMode = "Es9218 Amplifier Mode";
 inline constexpr const char *kCtlDacState = "Es9018 State";
 inline constexpr const char *kCtlAmicMux5 = "AMIC MUX5";

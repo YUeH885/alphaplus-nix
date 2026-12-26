@@ -432,6 +432,7 @@ private:
         QTextStream errStream(stderr);
         const QString savedFilter = loadSetting(QStringLiteral("digitalFilter"));
         const QString savedProfile = loadSetting(QStringLiteral("speakerProfile"));
+        const QString savedBtMic = loadSetting(QStringLiteral("btMicProfile"));
 
         if (!savedFilter.isEmpty()) {
             QString err;
@@ -445,6 +446,13 @@ private:
             if (!writeEnumControlByName(m_ctl.get(), kCtlSpeakerProfile, savedProfile, &err)) {
                 errStream << "alphaplus-audio-tuningd: failed to restore speaker profile '"
                           << savedProfile << "': " << err << '\n';
+            }
+        }
+        if (!savedBtMic.isEmpty()) {
+            QString err;
+            if (!writeEnumControlByName(m_ctl.get(), kCtlBtMicProfile, savedBtMic, &err)) {
+                errStream << "alphaplus-audio-tuningd: failed to restore BT mic profile '"
+                          << savedBtMic << "': " << err << '\n';
             }
         }
     }

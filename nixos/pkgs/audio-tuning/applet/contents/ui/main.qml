@@ -198,6 +198,19 @@ PlasmoidItem {
                 text: i18n("Active: %1", displayMicProfileName(tuning.activeMicProfile))
             }
 
+            PlasmaComponents.Switch {
+                Layout.fillWidth: true
+                visible: tuning.btMicAvailable
+                focusPolicy: Qt.TabFocus
+                text: i18n("Bluetooth SCO Mic ECNS")
+                checked: tuning.btMicEcns
+                onActiveFocusChanged: {
+                    if (activeFocus && !visualFocus)
+                        focus = false
+                }
+                onToggled: tuning.setBtMicEcns(checked)
+            }
+
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 Layout.topMargin: Kirigami.Units.smallSpacing
