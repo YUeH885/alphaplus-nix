@@ -34,6 +34,22 @@ PlasmoidItem {
         return name
     }
 
+    function displayMicProfileName(name) {
+        if (name === "Unprocessed")
+            return i18n("Unprocessed (Raw)")
+        if (name === "Speaker ECNS")
+            return i18n("Speaker ECNS (Dual-Mic + AEC)")
+        if (name === "Handset ECNS")
+            return i18n("Handset ECNS (Near-Field + AEC)")
+        if (name === "Camcorder NS")
+            return i18n("Camcorder (Wind / Stereo NS)")
+        if (name === "Stereo MBDRC")
+            return i18n("Stereo MBDRC (Noise Gate)")
+        if (name === "Headset ECNS")
+            return i18n("Headset ECNS (Single-Mic + AEC)")
+        return name
+    }
+
     Plasmoid.icon: tuning.error ? "dialog-warning" : "audio-card"
     Plasmoid.status: tuning.available ? PlasmaCore.Types.PassiveStatus : PlasmaCore.Types.HiddenStatus
     toolTipMainText: i18n("Audio Tuning")
@@ -45,6 +61,8 @@ PlasmoidItem {
             parts.push(i18n("DAC: %1", displayFilterName(tuning.digitalFilters[tuning.digitalFilter])))
         if (tuning.speakerProfile >= 0 && tuning.speakerProfile < tuning.speakerProfiles.length)
             parts.push(i18n("Speaker: %1", displayProfileName(tuning.speakerProfiles[tuning.speakerProfile])))
+        if (tuning.micProfile >= 0 && tuning.micProfile < tuning.micProfiles.length)
+            parts.push(i18n("Mic: %1", displayMicProfileName(tuning.micProfiles[tuning.micProfile])))
         return parts.join(" · ")
     }
 
@@ -138,6 +156,31 @@ PlasmoidItem {
                 currentIndex: tuning.speakerProfile
                 onActivated: function(index) {
                     tuning.setSpeakerProfile(index)
+                }
+            }
+
+            Kirigami.Separator {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                Layout.bottomMargin: Kirigami.Units.smallSpacing
+                visible: tuning.micProfiles.length > 0
+                    && (tuning.digitalFilters.length > 0 || tuning.speakerProfiles.length > 0)
+            }
+
+            PlasmaComponents.Label {
+                Layout.fillWidth: true
+                text: i18n("Microphone DSP")
+                font.bold: true
+                visible: tuning.micProfiles.length > 0
+            }
+
+            TuningComboBox {
+                id: micCombo
+                visible: tuning.micProfiles.length > 0
+                model: tuning.micProfiles.map(root.displayMicProfileName)
+                currentIndex: tuning.micProfile
+                onActivated: function(index) {
+                    tuning.setMicProfile(index)
                 }
             }
 

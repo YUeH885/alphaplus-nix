@@ -16,6 +16,8 @@ class AudioTuning : public QObject
     Q_PROPERTY(int digitalFilter READ digitalFilter NOTIFY stateChanged)
     Q_PROPERTY(QStringList speakerProfiles READ speakerProfiles NOTIFY stateChanged)
     Q_PROPERTY(int speakerProfile READ speakerProfile NOTIFY stateChanged)
+    Q_PROPERTY(QStringList micProfiles READ micProfiles NOTIFY stateChanged)
+    Q_PROPERTY(int micProfile READ micProfile NOTIFY stateChanged)
     Q_PROPERTY(QString ampMode READ ampMode NOTIFY stateChanged)
     Q_PROPERTY(QString dacState READ dacState NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
@@ -31,6 +33,8 @@ public:
     int digitalFilter() const { return m_digitalFilter; }
     QStringList speakerProfiles() const { return m_speakerProfiles; }
     int speakerProfile() const { return m_speakerProfile; }
+    QStringList micProfiles() const { return m_micProfiles; }
+    int micProfile() const { return m_micProfile; }
     QString ampMode() const { return m_ampMode; }
     QString dacState() const { return m_dacState; }
     QString error() const { return m_error; }
@@ -48,19 +52,23 @@ public:
 
         EnumControl filterCtrl;
         EnumControl profileCtrl;
+        EnumControl micProfileCtrl;
         EnumControl ampModeCtrl;
         EnumControl dacStateCtrl;
 
         const bool hasFilter = readEnumControl(ctl.get(), kCtlDigitalFilter, &filterCtrl);
         const bool hasProfile = readEnumControl(ctl.get(), kCtlSpeakerProfile, &profileCtrl);
+        const bool hasMicProfile = readEnumControl(ctl.get(), kCtlMicProfile, &micProfileCtrl);
         const bool hasAmpMode = readEnumControl(ctl.get(), kCtlAmpMode, &ampModeCtrl);
         const bool hasDacState = readEnumControl(ctl.get(), kCtlDacState, &dacStateCtrl);
 
-        m_available = hasFilter || hasProfile;
+        m_available = hasFilter || hasProfile || hasMicProfile;
         m_digitalFilters = hasFilter ? filterCtrl.items : QStringList{};
         m_digitalFilter = hasFilter ? filterCtrl.current : -1;
         m_speakerProfiles = hasProfile ? profileCtrl.items : QStringList{};
         m_speakerProfile = hasProfile ? profileCtrl.current : -1;
+        m_micProfiles = hasMicProfile ? micProfileCtrl.items : QStringList{};
+        m_micProfile = hasMicProfile ? micProfileCtrl.current : -1;
         m_ampMode = (hasAmpMode && ampModeCtrl.current >= 0
                      && ampModeCtrl.current < ampModeCtrl.items.size())
                         ? ampModeCtrl.items.at(ampModeCtrl.current)
@@ -126,6 +134,30 @@ public:
         refresh();
     }
 
+    Q_INVOKABLE void setMicProfile(int index)
+    {
+        if (index < 0 || index >= m_micProfiles.size())
+            return;
+
+        AlsaCtlHandle ctl;
+        if (!ctl.isOpen()) {
+            setError(tr("Audio control unavailable: %1")
+                         .arg(QString::fromUtf8(snd_strerror(ctl.error()))));
+            return;
+        }
+
+        QString err;
+        if (!writeEnumControl(ctl.get(), kCtlMicProfile, index, &err)) {
+            setError(tr("Failed to set microphone DSP profile: %1").arg(err));
+            refresh();
+            return;
+        }
+
+        saveSetting(QStringLiteral("micProfile"), m_micProfiles.at(index));
+        setError({});
+        refresh();
+    }
+
 Q_SIGNALS:
     void stateChanged();
     void errorChanged();
@@ -144,6 +176,8 @@ private:
     int m_digitalFilter = -1;
     QStringList m_speakerProfiles;
     int m_speakerProfile = -1;
+    QStringList m_micProfiles;
+    int m_micProfile = -1;
     QString m_ampMode;
     QString m_dacState;
     QString m_error;

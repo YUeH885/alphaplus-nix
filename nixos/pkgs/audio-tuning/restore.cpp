@@ -14,7 +14,8 @@ int main(int argc, char *argv[])
 
     const QString savedFilter = loadSetting(QStringLiteral("digitalFilter"));
     const QString savedProfile = loadSetting(QStringLiteral("speakerProfile"));
-    if (savedFilter.isEmpty() && savedProfile.isEmpty())
+    const QString savedMicProfile = loadSetting(QStringLiteral("micProfile"));
+    if (savedFilter.isEmpty() && savedProfile.isEmpty() && savedMicProfile.isEmpty())
         return 0;
 
     AlsaCtlHandle ctl;
@@ -38,6 +39,14 @@ int main(int argc, char *argv[])
         if (!writeEnumControlByName(ctl.get(), kCtlSpeakerProfile, savedProfile, &err)) {
             errStream << "alphaplus-audio-tuning-restore: failed to restore profile '"
                       << savedProfile << "': " << err << '\n';
+            rc = 1;
+        }
+    }
+    if (!savedMicProfile.isEmpty()) {
+        QString err;
+        if (!writeEnumControlByName(ctl.get(), kCtlMicProfile, savedMicProfile, &err)) {
+            errStream << "alphaplus-audio-tuning-restore: failed to restore mic profile '"
+                      << savedMicProfile << "': " << err << '\n';
             rc = 1;
         }
     }
