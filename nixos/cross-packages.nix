@@ -177,7 +177,7 @@ packages // {
   geoclue2-alphaplus = (native.geoclue2-alphaplus.override {
     inherit (cross) stdenv meson pkg-config;
     inherit (build) intltool ninja python3;
-    wrapGAppsHook3 = cross.wrapGAppsNoGuiHook.override { inherit (native) dconf; };
+    wrapGAppsNoGuiHook = cross.wrapGAppsNoGuiHook.override { inherit (native) dconf; };
     vala = null;
     gobject-introspection = null;
     gtk-doc = null;
@@ -269,7 +269,7 @@ packages // {
     docbook_xml_dtd_412 = null;
     docbook_xml_dtd_42 = null;
     docbook_xml_dtd_43 = null;
-    docbook_xsl = null;
+    docbook-xsl-nons = null;
     gtk-doc = null;
     libxslt = null;
     vala = null;
