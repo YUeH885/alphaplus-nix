@@ -41,7 +41,142 @@ static void stop_audio(struct call_audio *audio)
 	g_clear_pointer(&audio->playback, snd_pcm_close);
 }
 
-static int open_voice_pcm(snd_pcm_t **pcm, snd_pcm_stream_t stream)
+static int read_ctl_bool(snd_ctl_t *ctl, const char *name, gboolean *out)
+{
+	snd_ctl_elem_id_t *id;
+	snd_ctl_elem_value_t *val;
+	int ret;
+
+	snd_ctl_elem_id_alloca(&id);
+	snd_ctl_elem_value_alloca(&val);
+	snd_ctl_elem_id_set_interface(id, SND_CTL_ELEM_IFACE_MIXER);
+	snd_ctl_elem_id_set_name(id, name);
+	snd_ctl_elem_value_set_id(val, id);
+
+	ret = snd_ctl_elem_read(ctl, val);
+	if (ret < 0)
+		return ret;
+
+	*out = snd_ctl_elem_value_get_boolean(val, 0) != 0;
+	return 0;
+}
+
+static int read_ctl_enum_name(snd_ctl_t *ctl, const char *name,
+			      char *buf, size_t len)
+{
+	snd_ctl_elem_id_t *id;
+	snd_ctl_elem_info_t *info;
+	snd_ctl_elem_value_t *val;
+	unsigned int idx;
+	int ret;
+
+	snd_ctl_elem_id_alloca(&id);
+	snd_ctl_elem_info_alloca(&info);
+	snd_ctl_elem_value_alloca(&val);
+	snd_ctl_elem_id_set_interface(id, SND_CTL_ELEM_IFACE_MIXER);
+	snd_ctl_elem_id_set_name(id, name);
+	snd_ctl_elem_value_set_id(val, id);
+
+	ret = snd_ctl_elem_read(ctl, val);
+	if (ret < 0)
+		return ret;
+
+	idx = snd_ctl_elem_value_get_enumerated(val, 0);
+	snd_ctl_elem_info_set_id(info, id);
+	snd_ctl_elem_info_set_item(info, idx);
+	ret = snd_ctl_elem_info(ctl, info);
+	if (ret < 0)
+		return ret;
+
+	g_strlcpy(buf, snd_ctl_elem_info_get_item_name(info), len);
+	return 0;
+}
+
+static int write_ctl_enum_name(snd_ctl_t *ctl, const char *name,
+			       const char *item_name)
+{
+	snd_ctl_elem_id_t *id;
+	snd_ctl_elem_info_t *info;
+	snd_ctl_elem_value_t *val;
+	unsigned int i, count;
+	int ret;
+
+	snd_ctl_elem_id_alloca(&id);
+	snd_ctl_elem_info_alloca(&info);
+	snd_ctl_elem_value_alloca(&val);
+	snd_ctl_elem_id_set_interface(id, SND_CTL_ELEM_IFACE_MIXER);
+	snd_ctl_elem_id_set_name(id, name);
+	snd_ctl_elem_info_set_id(info, id);
+
+	ret = snd_ctl_elem_info(ctl, info);
+	if (ret < 0)
+		return ret;
+
+	count = snd_ctl_elem_info_get_items(info);
+	for (i = 0; i < count; i++) {
+		snd_ctl_elem_info_set_item(info, i);
+		if (snd_ctl_elem_info(ctl, info) < 0)
+			continue;
+		if (g_strcmp0(snd_ctl_elem_info_get_item_name(info), item_name) == 0) {
+			snd_ctl_elem_value_set_id(val, id);
+			snd_ctl_elem_value_set_enumerated(val, 0, i);
+			return snd_ctl_elem_write(ctl, val);
+		}
+	}
+
+	return -ENOENT;
+}
+
+/*
+ * Match the Q6Voice CVP calibration profile and dual-mic primary/reference
+ * channel order to the active output/input hardware route.
+ */
+static unsigned int configure_voice_profile(void)
+{
+	snd_ctl_t *ctl = NULL;
+	gboolean bt_rx = FALSE, tfa_on = FALSE;
+	char mux5[32] = "";
+	const char *profile = "Handset DMIC";
+	unsigned int tx_channels = 2;
+
+	if (snd_ctl_open(&ctl, "hw:LMG820N", 0) < 0)
+		return 1;
+
+	read_ctl_bool(ctl, "SLIMBUS_7_RX Voice Mixer VoiceMMode1", &bt_rx);
+	read_ctl_bool(ctl, "TFA9872 Switch", &tfa_on);
+	read_ctl_enum_name(ctl, "AMIC MUX5", mux5, sizeof(mux5));
+
+	if (bt_rx) {
+		profile = "Bluetooth SCO";
+		tx_channels = 1;
+	} else if (g_strcmp0(mux5, "ADC2") == 0) {
+		profile = "Headset SMIC";
+		tx_channels = 1;
+	} else if (tfa_on) {
+		profile = "Speaker DMIC";
+		tx_channels = 2;
+		/* Speakerphone endfire uses top mic (ADC3) as primary, bottom (ADC1) as ref. */
+		write_ctl_enum_name(ctl, "AMIC MUX5", "ADC3");
+		write_ctl_enum_name(ctl, "AMIC MUX6", "ADC1");
+	} else {
+		profile = "Handset DMIC";
+		tx_channels = 2;
+		/* Handset endfire uses bottom mic (ADC1) as primary, top (ADC3) as ref. */
+		write_ctl_enum_name(ctl, "AMIC MUX5", "ADC1");
+		write_ctl_enum_name(ctl, "AMIC MUX6", "ADC3");
+	}
+
+	if (write_ctl_enum_name(ctl, "Q6Voice Profile", profile) < 0)
+		g_warning("Could not select Q6Voice Profile '%s'", profile);
+	else
+		g_message("Selected Q6Voice Profile '%s' (%u TX ch)", profile, tx_channels);
+
+	snd_ctl_close(ctl);
+	return tx_channels;
+}
+
+static int open_voice_pcm(snd_pcm_t **pcm, snd_pcm_stream_t stream,
+			  unsigned int channels)
 {
 	int ret;
 
@@ -50,7 +185,7 @@ static int open_voice_pcm(snd_pcm_t **pcm, snd_pcm_stream_t stream)
 		return ret;
 
 	return snd_pcm_set_params(*pcm, SND_PCM_FORMAT_S16_LE,
-				  SND_PCM_ACCESS_RW_INTERLEAVED, 1, 8000,
+				  SND_PCM_ACCESS_RW_INTERLEAVED, channels, 16000,
 				  0, 512000);
 }
 
@@ -88,9 +223,12 @@ static void apply_audio_state(struct call_audio *audio, gboolean active_call)
 		return;
 	}
 
-	ret = open_voice_pcm(&audio->playback, SND_PCM_STREAM_PLAYBACK);
+	unsigned int tx_channels = configure_voice_profile();
+
+	ret = open_voice_pcm(&audio->playback, SND_PCM_STREAM_PLAYBACK, 1);
 	if (ret >= 0)
-		ret = open_voice_pcm(&audio->capture, SND_PCM_STREAM_CAPTURE);
+		ret = open_voice_pcm(&audio->capture, SND_PCM_STREAM_CAPTURE,
+				     tx_channels);
 	if (ret < 0) {
 		g_clear_pointer(&audio->capture, snd_pcm_close);
 		g_clear_pointer(&audio->playback, snd_pcm_close);
