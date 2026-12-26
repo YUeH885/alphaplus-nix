@@ -16,7 +16,7 @@
 
 ## Modem 基础
 
-- `rmtfs`、`tqftpserv` 与 `alphaplus-remoteproc-boot.service` 负责拉起 MPSS（`modem.mdt`）并提供 EFS/TFTP 服务（`tqftpserv` 将 `persist` 分区 `rfs/msm/mpss` 同步至可写状态目录 `/var/lib/tqftpserv`）。GNSS 使用 QMI LOC（见 [gnss.md](gnss.md)）。
+- `rmtfs`、`tqftpserv` 与 `alphaplus-remoteproc-boot.service` 负责拉起 MPSS（`modem.mdt`）并提供 EFS/TFTP 服务：`rmtfs` 首次启动前将物理 `modemst1` / `modemst2` / `fsg` / `fsc` 分区镜像至可写状态目录 `/var/lib/rmtfs`（以 `-o /var/lib/rmtfs -s` 运行，持久化 MCFG/NV 写入且不写物理 EFS 分区），`tqftpserv` 将 `persist` 分区 `rfs/msm/mpss` 同步至可写状态目录 `/var/lib/tqftpserv`。GNSS 使用 QMI LOC（见 [gnss.md](gnss.md)）。
 - `alphaplus-vss-init.service` 监听 QRTR `vss_common`（service `800`）上线与 SSR 重启事件，发送 `QMI_VSS_SERVER_CONNECT_CB_REQ_MSG_V02`（`0x0602`）握手以解除 MPSS `simlock`/USIM 初始化阻塞；之后 ModemManager 通过 QRTR/QMI 枚举基带、切换为 `online`、激活 SIM 并注册 LTE 网络（`mmcli -L`、`mmcli -m any` 查看）。
 - `modemmanager-alphaplus` 已修复 `mm-netlink.c` 中 `transaction_complete()` 的释放后使用（UAF）缺陷，并通过 `preserve-ipa-mtu.patch` 保留 `ipa` 驱动设置的 `1508` MTU；配合内核 `IPA_MTU` 为 QMAP 与 UL Checksum v4 预留 8 字节头部空间，`qmapmux0.0` 可协商至标准 `1500` MTU，并通过 NetworkManager / Plasma NM 自动配置 IPv4/IPv6、路由与 DNS。
 - `mobile-broadband-provider-info-alphaplus` 补充了中国广电（`46015`、APN `cbnet`）条目，并单独注入 `plasma-nm-alphaplus` 与 `networkmanager-alphaplus`，桌面向导与 `gsm.auto-config` 均可直接识别。

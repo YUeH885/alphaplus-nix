@@ -22,4 +22,4 @@
 
 - **出厂 MAC 注入**：`alphaplus-wifi-address.service` 与 `alphaplus-bluetooth-address.service` 在驱动加载前读取本机 `ftm` 分区，分别生成 `/run/alphaplus/firmware/ath10k/WCN3990/hw1.0/wlan_mac.bin` 和写入蓝牙公共地址。
 - **Remoteproc 启动**：CDSP 由 initrd（`firmware_class.path=/etc/firmware`）在早期阶段加载以避免 ICC sync 释放 bootloader NoC 投票导致超时；`alphaplus-remoteproc-boot.service` 在本地文件系统就绪后拉起其余 offline remoteproc（ADSP、SLPI 与 MPSS）。
-- **EFS 只读限制**：`rmtfs` 以 `-r -P -s` 运行；运行时对 Modem NV 的修改仅保留在内存副本中，不会写回物理 EFS 分区，重启后恢复原状。
+- **EFS 持久化副本**：`rmtfs` 首次启动前将物理 `modemst1` / `modemst2` / `fsg` / `fsc` 分区一次性镜像到 `/var/lib/rmtfs/`，并以 `-o /var/lib/rmtfs -s` 运行；Modem MCFG 与 NV 写入持久化在根文件系统副本中，既避免每次冷启动重复触发 MCFG 崩溃重启，也不修改物理 UFS EFS 分区。
