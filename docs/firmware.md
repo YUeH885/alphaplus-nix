@@ -16,6 +16,7 @@
 | ath10k | `ath10k/WCN3990/hw1.0/{board.bin,firmware-5.bin}` | `board.bin` 来自原厂 Android `KR_ALL/bdwlan.bin`，`firmware-5.bin` 在构建期从 `pkgs.linux-firmware` 注入 |
 | Bluetooth | `qca/lmg820n-crbtfw21.tlv`、`qca/lmg820n-crnv21.bin` | 原厂 vendor |
 | TFA9872 | `Tfa9872.cnt`、`Speaker_afe_custom_topology.bin` | 扬声器 DSP 参数与拓扑 |
+| QDSP6 音频校准 | `alphaplus_q6cal.bin` | 提取自原厂 ACDB 的 ADM 麦克风降噪/回声消除、蓝牙 SCO 上行与 CVP 蜂窝语音校准包 |
 | LC898124EP1 OIS | `onnn/lc898124ep1-lgit-{1,2}.{pm,dm}` | 提取自原厂相机驱动 |
 
 ## 启动时服务与限制
