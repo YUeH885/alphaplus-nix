@@ -130,11 +130,42 @@
           echo "$sid PON(08c0): $(read_regs "$sid" 08c0 16)"
           echo "$sid PBS_PC(7008): $(read_regs "$sid" 7008 8)"
           echo "$sid PBS_STS(7090): $(read_regs "$sid" 7090 13)"
+          echo "$sid SPMI(0608): $(read_regs "$sid" 0608 9)"
         done
+        # PM8150 SPMI master error syndrome registers (0x0708..0x0712).
+        echo "0-00 SPMI_MASTER(0708): $(read_regs 0-00 0708 11)"
         # PM8150B PBUS logger, ADC_CMN status, and FG/DMA exception status.
         echo "0-02 BUS/ADC/FG: $(read_regs 0-02 0408 1) $(read_regs 0-02 3908 3) $(read_regs 0-02 41bc 1) $(read_regs 0-02 4355 2)"
         # PM8150 SDAM3 retains the last three hardware PON/OFF/FAULT records.
         echo "0-00 PON_HIST(b268): $(read_regs 0-00 b268 24)"
+        # Extract reset summary lines from LG XBL/ABL persistent bootlog (0xb02c0000).
+        ${pkgs.python3}/bin/python3 - <<'PY' || true
+        import mmap, os, re, struct
+        base, length = 0xb02c0000, 0x20000
+        pat = re.compile(r"PM: PM \d=|PM: (?:HARD|WARM|SMPL|PON|POFF)_|boot 0x.*reason 0x|Reboot_reason:|pon_reason=|PSTORE-BACKUP:")
+        try:
+            fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
+            try:
+                mm = mmap.mmap(fd, length, mmap.MAP_SHARED, mmap.PROT_READ, offset=base)
+                try:
+                    sig, _cap, wptr = struct.unpack_from("<III", mm, 0)
+                    if sig == 0x6c6f6762:
+                        end = wptr - base if base + 12 < wptr <= base + length else length
+                        # /dev/mem maps no-map DRAM as Device-nGnRnE on arm64; read aligned 32-bit words.
+                        words = min((end + 3) // 4, length // 4)
+                        buf = struct.pack(f"<{words}I", *struct.unpack_from(f"<{words}I", mm, 0))[12:end]
+                        text = buf.decode("ascii", errors="replace")
+                        for line in text.splitlines():
+                            line = "".join(ch for ch in line if 32 <= ord(ch) < 127).strip()
+                            if line and pat.search(line):
+                                print("XBL:", line)
+                finally:
+                    mm.close()
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            print("XBL: unavailable:", exc)
+        PY
       '';
     };
   };
