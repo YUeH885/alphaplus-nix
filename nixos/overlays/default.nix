@@ -16,6 +16,11 @@ final: prev: {
       ./patches/dbus-broker/accept-service-file-aliases.patch
     ];
   });
+  wireplumber = prev.wireplumber.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [
+      ./patches/wireplumber/soft-mute-streams-during-mpris-pause.patch
+    ];
+  });
   iio-sensor-proxy = prev.iio-sensor-proxy.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
       ./patches/iio-sensor-proxy/0001-start-sensors-claimed-during-discovery.patch

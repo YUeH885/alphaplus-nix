@@ -1,0 +1,190 @@
+--- a/src/scripts/linking/mpris-pause.lua	2026-12-26 12:50:41.402905998 +0800
++++ b/src/scripts/linking/mpris-pause.lua	2026-12-26 12:50:41.402975980 +0800
+@@ -21,6 +21,8 @@
+   -- Delaying rescan while pausing players
+   pending_ops = 0
+   need_rescan = false
++  unmute_timer = nil
++  soft_muted_nodes = {}
+ 
+   -- Links between nodes: links_in [in_node_id] = { out_node_id, ... }
+   links_in = {}
+@@ -33,6 +35,65 @@
+   script_active = false
+ end
+ 
++function restoreSoftMutedStreams ()
++  if unmute_timer ~= nil then
++    unmute_timer:destroy ()
++    unmute_timer = nil
++  end
++  if next (soft_muted_nodes) == nil then
++    return
++  end
++
++  local node_om = cutils.get_object_manager ("node")
++  for node_id in pairs (soft_muted_nodes) do
++    local node = node_om:lookup {
++      Constraint { "bound-id", "=", node_id, type = "gobject" }
++    }
++    if node then
++      local mute = false
++      for p in node:iterate_params ("Props") do
++        local props = cutils.parseParam (p, "Props")
++        if props and props.mute ~= nil then
++          mute = props.mute
++          break
++        end
++      end
++
++      log:debug (node, string.format ("restoring softMute on node %d", node_id))
++      node:set_param ("Props", Pod.Object {
++        "Spa:Pod:Object:Param:Props", "Props",
++        softMute = false,
++      })
++      node:set_param ("Props", Pod.Object {
++        "Spa:Pod:Object:Param:Props", "Props",
++        mute = mute,
++      })
++    end
++  end
++
++  soft_muted_nodes = {}
++end
++
++function scheduleUnmuteStreams ()
++  if unmute_timer ~= nil then
++    unmute_timer:destroy ()
++    unmute_timer = nil
++  end
++  if next (soft_muted_nodes) == nil then
++    return
++  end
++
++  -- Keep paused streams soft-muted while linked to the fallback sink so
++  -- pre-pause ring buffers drain silently before normal playback resumes.
++  unmute_timer = Core.timeout_add (RESCAN_DELAY_MSEC, function ()
++    unmute_timer = nil
++    if pending_ops == 0 then
++      restoreSoftMutedStreams ()
++    end
++    return false
++  end)
++end
++
+ -- Get nodes that are (indirectly) linked to `si` by link group
+ -- or links with input direction. Returns table { [node_id] = node, ... }
+ function getLinkedNodes (start_id)
+@@ -208,16 +269,23 @@
+     local node = si:get_associated_proxy ("node")
+     local node_group = getLinkedNodes (tonumber (si.properties ["node.id"]))
+     local client_ids = {}
++    local client_nodes = {}
+ 
+     for id, node in pairs (node_group) do
+       local media_class = tostring(node.properties ["media.class"])
+       if media_class:find ("^Stream/Output") then
+-        client_ids [node.properties ["client.id"]] = true
++        local cid = node.properties ["client.id"]
++        client_ids [cid] = true
++        if client_nodes [cid] == nil then
++          client_nodes [cid] = {}
++        end
++        client_nodes [cid] [id] = node
+       end
+     end
+ 
+     -- find players to handle
+     local pause_players = {}
++    local mute_nodes = {}
+ 
+     for client_id in pairs (client_ids) do
+       local client = client_om:lookup {
+@@ -263,12 +331,42 @@
+ 
+         if match then
+           pause_players [player ["name"]] = true
++          if client_nodes [client_id] ~= nil then
++            for nid, snode in pairs (client_nodes [client_id]) do
++              mute_nodes [nid] = snode
++            end
++          end
+         end
+       end
+ 
+       ::next::
+     end
+ 
++    -- Soft-mute matched streams before relinking so stale pre-pause buffers
++    -- drain silently once driven by the fallback sink.
++    if next (pause_players) ~= nil then
++      for nid, snode in pairs (mute_nodes) do
++        if not soft_muted_nodes [nid] then
++          local already_soft_muted = false
++          for p in snode:iterate_params ("Props") do
++            local props = cutils.parseParam (p, "Props")
++            if props and props.softMute == true then
++              already_soft_muted = true
++              break
++            end
++          end
++          if not already_soft_muted then
++            log:debug (snode, string.format ("temporarily soft-muting node %d while pausing", nid))
++            snode:set_param ("Props", Pod.Object {
++              "Spa:Pod:Object:Param:Props", "Props",
++              softMute = true,
++            })
++            soft_muted_nodes [nid] = true
++          end
++        end
++      end
++    end
++
+     -- handle players
+     for bus_name in pairs(pause_players) do
+       log:info (si, string.format("node %s removed: pausing linked media player %s",
+@@ -280,22 +378,29 @@
+         log:debug ("pause pending")
+         pending_ops = pending_ops + 1
+         op:connect("notify::result", function (op, pspec)
++            if not script_active then
++              return
++            end
+             if pending_ops > 0 then
+               pending_ops = pending_ops - 1
+             end
+             log:debug (string.format("pause completed, res = %d, %d remaining",
+                 op ["result"], pending_ops))
+-            if pending_ops == 0 and need_rescan then
+-              -- Some players respond to DBus before actually pausing output,
+-              -- so add also a small delay
+-              Core.timeout_add(RESCAN_DELAY_MSEC, function()
+-                  log:debug ("continue rescan")
+-                  source:call ("push-event", "rescan-for-linking", nil, nil)
+-              end)
++            if pending_ops == 0 then
++              scheduleUnmuteStreams ()
++              if need_rescan then
++                need_rescan = false
++                log:debug ("continue rescan")
++                source:call ("push-event", "rescan-for-linking", nil, nil)
++              end
+             end
+         end)
+       end
+     end
++
++    if pending_ops == 0 and next (soft_muted_nodes) ~= nil then
++      scheduleUnmuteStreams ()
++    end
+   end
+ }
+ 
+@@ -337,6 +442,7 @@
+     link_hook:remove ()
+     pause_hook:remove ()
+     rescan_hook:remove ()
++    restoreSoftMutedStreams ()
+     if need_rescan then
+       local source = Plugin.find ("standard-event-source")
+       source:call ("push-event", "rescan-for-linking", nil, nil)

@@ -111,6 +111,18 @@ packages // {
     inherit (cross) stdenv meson pkg-config;
     inherit (build) docutils ninja;
   };
+  wireplumber = (native.wireplumber.override {
+    inherit (cross) stdenv meson pkg-config;
+    inherit (build) ninja;
+    enableDocs = false;
+    enableGI = false;
+  }).overrideAttrs (old: {
+    nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
+      build.gettext
+      build.glib.dev
+      build.python3
+    ];
+  });
   makeDBusConf = cross.makeDBusConf.override { dbus = native.dbus; };
   # Both configurations use fontconfig's little-endian 64-bit cache format.
   makeFontsCache = { fontDirectories, ... }: build.makeFontsCache { inherit fontDirectories; };
