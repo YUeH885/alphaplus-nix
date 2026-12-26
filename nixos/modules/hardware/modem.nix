@@ -71,6 +71,27 @@ let
       ${pkgs.coreutils}/bin/chmod -R u+rwX /var/lib/tqftpserv
     '';
   };
+
+  # Seed writable modem EFS images once from the stock raw partitions so MCFG
+  # activation persists across boots without ever writing to physical UFS EFS.
+  populateRmtfsReadwrite = pkgs.writeShellScript "alphaplus-rmtfs-populate" ''
+    set -eu
+    mkdir -p /var/lib/rmtfs
+    seed_part() {
+      local label="$1"
+      local dst="/var/lib/rmtfs/$2"
+      local src="/dev/disk/by-partlabel/$label"
+      [ -f "$dst" ] && return 0
+      ${pkgs.coreutils}/bin/dd if="$src" of="$dst.tmp" bs=65536 status=none
+      ${pkgs.coreutils}/bin/chmod 0600 "$dst.tmp"
+      ${pkgs.coreutils}/bin/mv -f "$dst.tmp" "$dst"
+    }
+    seed_part modemst1 modem_fs1
+    seed_part modemst2 modem_fs2
+    seed_part fsg modem_fsg
+    seed_part fsc modem_fsc
+    ${pkgs.coreutils}/bin/sync /var/lib/rmtfs
+  '';
 in
 {
   networking.modemmanager = {
@@ -169,11 +190,27 @@ in
 
   systemd.services.rmtfs = {
     description = "Qualcomm Remote Filesystem Service (RMTFS)";
-    requires = [ "tqftpserv.service" ];
-    after = [ "tqftpserv.service" ];
+    requires = [
+      "tqftpserv.service"
+      "dev-disk-by\\x2dpartlabel-modemst1.device"
+      "dev-disk-by\\x2dpartlabel-modemst2.device"
+      "dev-disk-by\\x2dpartlabel-fsg.device"
+      "dev-disk-by\\x2dpartlabel-fsc.device"
+    ];
+    after = [
+      "local-fs.target"
+      "tqftpserv.service"
+      "dev-disk-by\\x2dpartlabel-modemst1.device"
+      "dev-disk-by\\x2dpartlabel-modemst2.device"
+      "dev-disk-by\\x2dpartlabel-fsg.device"
+      "dev-disk-by\\x2dpartlabel-fsc.device"
+    ];
     wantedBy = [ "multi-user.target" ];
     serviceConfig = {
-      ExecStart = "${pkgs.rmtfs}/bin/rmtfs -r -P -s";
+      StateDirectory = "rmtfs";
+      StateDirectoryMode = "0700";
+      ExecStartPre = "${populateRmtfsReadwrite}";
+      ExecStart = "${pkgs.rmtfs}/bin/rmtfs -o /var/lib/rmtfs -s";
       Restart = "always";
       RestartSec = "1s";
       TimeoutStopSec = 10;
