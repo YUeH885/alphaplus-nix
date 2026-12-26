@@ -18,6 +18,7 @@ class AudioTuning : public QObject
     Q_PROPERTY(int speakerProfile READ speakerProfile NOTIFY stateChanged)
     Q_PROPERTY(QStringList micProfiles READ micProfiles NOTIFY stateChanged)
     Q_PROPERTY(int micProfile READ micProfile NOTIFY stateChanged)
+    Q_PROPERTY(QString activeMicProfile READ activeMicProfile NOTIFY stateChanged)
     Q_PROPERTY(QString ampMode READ ampMode NOTIFY stateChanged)
     Q_PROPERTY(QString dacState READ dacState NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
@@ -35,6 +36,7 @@ public:
     int speakerProfile() const { return m_speakerProfile; }
     QStringList micProfiles() const { return m_micProfiles; }
     int micProfile() const { return m_micProfile; }
+    QString activeMicProfile() const { return m_activeMicProfile; }
     QString ampMode() const { return m_ampMode; }
     QString dacState() const { return m_dacState; }
     QString error() const { return m_error; }
@@ -67,8 +69,25 @@ public:
         m_digitalFilter = hasFilter ? filterCtrl.current : -1;
         m_speakerProfiles = hasProfile ? profileCtrl.items : QStringList{};
         m_speakerProfile = hasProfile ? profileCtrl.current : -1;
-        m_micProfiles = hasMicProfile ? micProfileCtrl.items : QStringList{};
-        m_micProfile = hasMicProfile ? micProfileCtrl.current : -1;
+        if (hasMicProfile) {
+            m_micProfiles = QStringList{ QString::fromLatin1(kMicProfileAuto) } + micProfileCtrl.items;
+            m_activeMicProfile = (micProfileCtrl.current >= 0
+                                  && micProfileCtrl.current < micProfileCtrl.items.size())
+                                     ? micProfileCtrl.items.at(micProfileCtrl.current)
+                                     : QString();
+            const QString savedMic = loadSetting(QStringLiteral("micProfile"));
+            if (savedMic.isEmpty() || savedMic == QLatin1String(kMicProfileAuto)) {
+                m_micProfile = 0;
+            } else {
+                const int idx = micProfileCtrl.items.indexOf(savedMic);
+                m_micProfile = (idx >= 0) ? (idx + 1)
+                                          : (micProfileCtrl.current >= 0 ? micProfileCtrl.current + 1 : 0);
+            }
+        } else {
+            m_micProfiles.clear();
+            m_micProfile = -1;
+            m_activeMicProfile.clear();
+        }
         m_ampMode = (hasAmpMode && ampModeCtrl.current >= 0
                      && ampModeCtrl.current < ampModeCtrl.items.size())
                         ? ampModeCtrl.items.at(ampModeCtrl.current)
@@ -146,14 +165,22 @@ public:
             return;
         }
 
+        const QString selected = m_micProfiles.at(index);
         QString err;
-        if (!writeEnumControl(ctl.get(), kCtlMicProfile, index, &err)) {
+        bool ok = false;
+        if (index == 0) {
+            ok = writeEnumControlByName(ctl.get(), kCtlMicProfile,
+                                        resolveAutoMicProfile(ctl.get()), &err);
+        } else {
+            ok = writeEnumControl(ctl.get(), kCtlMicProfile, index - 1, &err);
+        }
+        if (!ok) {
             setError(tr("Failed to set microphone DSP profile: %1").arg(err));
             refresh();
             return;
         }
 
-        saveSetting(QStringLiteral("micProfile"), m_micProfiles.at(index));
+        saveSetting(QStringLiteral("micProfile"), selected);
         setError({});
         refresh();
     }
@@ -178,6 +205,7 @@ private:
     int m_speakerProfile = -1;
     QStringList m_micProfiles;
     int m_micProfile = -1;
+    QString m_activeMicProfile;
     QString m_ampMode;
     QString m_dacState;
     QString m_error;

@@ -35,6 +35,8 @@ PlasmoidItem {
     }
 
     function displayMicProfileName(name) {
+        if (name === "Auto")
+            return i18n("Auto (By Route)")
         if (name === "Unprocessed")
             return i18n("Unprocessed (Raw)")
         if (name === "Speaker ECNS")
@@ -61,8 +63,12 @@ PlasmoidItem {
             parts.push(i18n("DAC: %1", displayFilterName(tuning.digitalFilters[tuning.digitalFilter])))
         if (tuning.speakerProfile >= 0 && tuning.speakerProfile < tuning.speakerProfiles.length)
             parts.push(i18n("Speaker: %1", displayProfileName(tuning.speakerProfiles[tuning.speakerProfile])))
-        if (tuning.micProfile >= 0 && tuning.micProfile < tuning.micProfiles.length)
-            parts.push(i18n("Mic: %1", displayMicProfileName(tuning.micProfiles[tuning.micProfile])))
+        if (tuning.micProfile >= 0 && tuning.micProfile < tuning.micProfiles.length) {
+            if (tuning.micProfiles[tuning.micProfile] === "Auto" && tuning.activeMicProfile.length > 0)
+                parts.push(i18n("Mic: Auto (%1)", tuning.activeMicProfile))
+            else
+                parts.push(i18n("Mic: %1", displayMicProfileName(tuning.micProfiles[tuning.micProfile])))
+        }
         return parts.join(" · ")
     }
 
@@ -182,6 +188,14 @@ PlasmoidItem {
                 onActivated: function(index) {
                     tuning.setMicProfile(index)
                 }
+            }
+
+            PlasmaComponents.Label {
+                Layout.fillWidth: true
+                visible: tuning.micProfile === 0 && tuning.activeMicProfile.length > 0
+                opacity: 0.75
+                font: Kirigami.Theme.smallFont
+                text: i18n("Active: %1", displayMicProfileName(tuning.activeMicProfile))
             }
 
             Kirigami.InlineMessage {

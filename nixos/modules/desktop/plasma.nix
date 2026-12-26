@@ -254,13 +254,16 @@ in
     };
   };
 
-  systemd.user.services.alphaplus-audio-tuning-restore = {
-    description = "Restore persisted LM-G820N ES9218P and TFA9872 audio tuning";
+  systemd.user.services.alphaplus-audio-tuningd = {
+    description = "LM-G820N audio tuning restore and automatic microphone DSP routing";
     after = [ "wireplumber.service" ];
+    partOf = [ "graphical-session.target" ];
     wantedBy = [ "plasma-workspace.target" ];
     serviceConfig = {
-      Type = "oneshot";
-      ExecStart = "${pkgs.alphaplus-audio-tuning}/bin/alphaplus-audio-tuning-restore";
+      Type = "simple";
+      ExecStart = "${pkgs.alphaplus-audio-tuning}/bin/alphaplus-audio-tuningd";
+      Restart = "on-failure";
+      RestartSec = "2s";
     };
   };
 

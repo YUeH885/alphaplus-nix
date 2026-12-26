@@ -18,6 +18,10 @@ inline constexpr const char *kCtlSpeakerProfile = "TFA9872 Profile";
 inline constexpr const char *kCtlMicProfile = "Q6ADM TX Profile";
 inline constexpr const char *kCtlAmpMode = "Es9218 Amplifier Mode";
 inline constexpr const char *kCtlDacState = "Es9018 State";
+inline constexpr const char *kCtlAmicMux5 = "AMIC MUX5";
+inline constexpr const char *kCtlTfaSwitch = "TFA9872 Switch";
+inline constexpr const char *kCtlSmaSwitch = "SMA6101 Switch";
+inline constexpr const char *kMicProfileAuto = "Auto";
 
 struct EnumControl {
     QStringList items;
@@ -27,9 +31,9 @@ struct EnumControl {
 class AlsaCtlHandle
 {
 public:
-    explicit AlsaCtlHandle(const char *card = kCardName)
+    explicit AlsaCtlHandle(const char *card = kCardName, int mode = 0)
     {
-        m_err = snd_ctl_open(&m_ctl, card, 0);
+        m_err = snd_ctl_open(&m_ctl, card, mode);
     }
 
     ~AlsaCtlHandle()
@@ -138,6 +142,54 @@ inline bool writeEnumControl(snd_ctl_t *ctl, const char *name, int index,
     return true;
 }
 
+inline bool readBoolControl(snd_ctl_t *ctl, const char *name, bool *out,
+                            QString *errorOut = nullptr)
+{
+    snd_ctl_elem_id_t *id = nullptr;
+    snd_ctl_elem_value_t *val = nullptr;
+    snd_ctl_elem_id_alloca(&id);
+    snd_ctl_elem_value_alloca(&val);
+
+    snd_ctl_elem_id_set_interface(id, SND_CTL_ELEM_IFACE_MIXER);
+    snd_ctl_elem_id_set_name(id, name);
+    snd_ctl_elem_value_set_id(val, id);
+
+    const int err = snd_ctl_elem_read(ctl, val);
+    if (err < 0) {
+        if (errorOut)
+            *errorOut = QString::fromUtf8(snd_strerror(err));
+        return false;
+    }
+
+    *out = snd_ctl_elem_value_get_boolean(val, 0) != 0;
+    return true;
+}
+
+inline QString readEnumControlName(snd_ctl_t *ctl, const char *name)
+{
+    EnumControl ctrl;
+    if (!readEnumControl(ctl, name, &ctrl))
+        return {};
+    if (ctrl.current < 0 || ctrl.current >= ctrl.items.size())
+        return {};
+    return ctrl.items.at(ctrl.current);
+}
+
+inline QString resolveAutoMicProfile(snd_ctl_t *ctl)
+{
+    if (readEnumControlName(ctl, kCtlAmicMux5) == QLatin1String("ADC2"))
+        return QStringLiteral("Headset ECNS");
+
+    bool tfaOn = false;
+    bool smaOn = false;
+    readBoolControl(ctl, kCtlTfaSwitch, &tfaOn);
+    readBoolControl(ctl, kCtlSmaSwitch, &smaOn);
+    if (!tfaOn && smaOn)
+        return QStringLiteral("Handset ECNS");
+
+    return QStringLiteral("Speaker ECNS");
+}
+
 inline bool writeEnumControlByName(snd_ctl_t *ctl, const char *ctlName,
                                    const QString &itemName, QString *errorOut = nullptr)
 {
@@ -150,6 +202,8 @@ inline bool writeEnumControlByName(snd_ctl_t *ctl, const char *ctlName,
             *errorOut = QStringLiteral("Unknown item: %1").arg(itemName);
         return false;
     }
+    if (ctrl.current == idx)
+        return true;
     return writeEnumControl(ctl, ctlName, idx, errorOut);
 }
 
