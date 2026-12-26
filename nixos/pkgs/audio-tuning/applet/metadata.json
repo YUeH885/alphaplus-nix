@@ -1,0 +1,16 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Category": "Utilities",
+        "Description": "Configure ES9218P digital filter and TFA9872 speaker profile",
+        "EnabledByDefault": true,
+        "Icon": "audio-card",
+        "Id": "org.alphaplus.audiotuning",
+        "License": "GPL-2.0+",
+        "Name": "Audio Tuning",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-NotificationArea": true,
+    "X-Plasma-NotificationAreaCategory": "Hardware"
+}

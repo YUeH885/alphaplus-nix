@@ -299,6 +299,11 @@ packages // {
     inherit (build) cmake ninja;
     qtbaseHost = build.qt6.qtbase;
   };
+  alphaplus-audio-tuning = native.alphaplus-audio-tuning.override {
+    inherit (cross) stdenv pkg-config;
+    inherit (build) cmake ninja;
+    qtbaseHost = build.qt6.qtbase;
+  };
   alphaplus-bypass-charging = native.alphaplus-bypass-charging.override {
     inherit (cross) stdenv makeWrapper;
     inherit (build) cmake ninja;

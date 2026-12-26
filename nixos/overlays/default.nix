@@ -128,6 +128,7 @@ EOF
   alphaplus-desktop-helpers = final.callPackage ../pkgs/desktop-helpers { };
   alphaplus-kwin-plugin = final.callPackage ../pkgs/kwin-plugin { };
   alphaplus-flashlight = final.callPackage ../pkgs/flashlight { };
+  alphaplus-audio-tuning = final.callPackage ../pkgs/audio-tuning { };
   alphaplus-bypass-charging = final.callPackage ../pkgs/bypass-charging { };
   alphaplus-nfc = final.callPackage ../pkgs/nfc { };
   alphaplus-usb-sleep-policy = final.callPackage ../pkgs/usb-sleep-policy { };

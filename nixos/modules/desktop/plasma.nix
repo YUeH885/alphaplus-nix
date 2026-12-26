@@ -130,6 +130,7 @@ in
     helpers
     alphaplus-kwin-plugin
     alphaplus-flashlight
+    alphaplus-audio-tuning
     alphaplus-nfc
     plasma-nm-alphaplus
     plasmaDialer
@@ -250,6 +251,16 @@ in
       ExecStart = "${helpers}/bin/alphaplus-audio-orientation";
       Restart = "on-failure";
       RestartSec = "1s";
+    };
+  };
+
+  systemd.user.services.alphaplus-audio-tuning-restore = {
+    description = "Restore persisted LM-G820N ES9218P and TFA9872 audio tuning";
+    after = [ "wireplumber.service" ];
+    wantedBy = [ "plasma-workspace.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${pkgs.alphaplus-audio-tuning}/bin/alphaplus-audio-tuning-restore";
     };
   };
 
